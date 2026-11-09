@@ -276,7 +276,7 @@ base_packages() {
   "${APT[@]}" update
   "${APT[@]}" upgrade
   "${APT[@]}" install \
-    git curl wget ca-certificates gnupg build-essential unzip xdg-utils \
+    git curl wget ca-certificates gnupg build-essential unzip xdg-utils python3 \
     ripgrep fd-find jq tmux htop openssh-server \
     fonts-noto fonts-noto-color-emoji \
     software-properties-common apt-transport-https libatomic1 \
@@ -553,8 +553,9 @@ final_notes() {
   cat <<EOF
 
 ${c_bold}Sign-ins left for you (none were done by this script):${c_off}
-  Claude Code   run 'claude' in a terminal -> follow the browser/OAuth prompt (or /login)
-  Codex CLI     run 'codex' -> "Sign in with ChatGPT" (or 'codex login'; API key: 'codex login --with-api-key')
+  Claude/Codex  subscription credentials: transfer your .env over SSH, then run
+                './setup-agent-auth.sh /path/to/.env' (see README for preparation/download).
+                Or sign in manually: 'claude auth login' and 'codex login --device-auth'.
   Antigravity   open it from the XFCE menu over RDP -> sign in with your Google account
   Hermes        'hermes setup' (full wizard) or 'hermes model' to pick provider + key/OAuth
                 ('hermes setup --portal' for Nous Portal). Then in 'hermes': /browser status
