@@ -25,7 +25,7 @@ Open points for when this is built:
 
 ## Agent monitor: what is left
 
-Noted 2026-12-16. The monitor (README, "Host 8 — Agent monitor") follows Claude Code and
+Noted 2026-12-16. The monitor (README, "Agent monitor") follows Claude Code and
 Codex. It was built on a development machine and tested there against a throwaway
 MongoDB with logins turned on.
 
