@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -152,6 +153,28 @@ class SubscriptionAuthTests(unittest.TestCase):
             self.install()
         self.assertEqual(target.read_text(), "{}")
 
+    def add_github_token(self, value="github_pat_FAKE_token_123"):
+        with self.env_file.open("a") as stream:
+            stream.write(f"GH_TOKEN={value}\n")
+        return value
+
+    def test_optional_github_token_is_parsed_and_validated(self):
+        self.assertIsNone(auth_setup.read_env(self.env_file)[2])
+        gh_token = self.add_github_token()
+        self.assertEqual(auth_setup.read_env(self.env_file)[2], gh_token)
+        self.write_env()
+        self.add_github_token("not-a-token!")
+        with self.assertRaises(auth_setup.SetupError):
+            auth_setup.read_env(self.env_file)
+
+    def test_github_token_without_gh_fails_before_any_write(self):
+        self.add_github_token()
+        with mock.patch.object(auth_setup.shutil, "which", return_value=None):
+            with self.assertRaises(auth_setup.SetupError):
+                self.install()
+        self.assertFalse(self.claude_dir.exists())
+        self.assertFalse(self.codex_dir.exists())
+
     def fake_cli_environment(self, failure=False):
         bin_dir = self.home / "bin"
         bin_dir.mkdir()
@@ -161,6 +184,15 @@ tool = pathlib.Path(sys.argv[0]).name
 if os.environ.get("FAKE_FAIL"):
     print("SECRET-THAT-MUST-NOT-BE-LOGGED", file=sys.stderr)
     sys.exit(1)
+if tool == "gh":
+    call = {
+        "args": sys.argv[1:], "stdin": sys.stdin.read(),
+        "token_in_env": any(os.environ.get(name) for name in ("GH_TOKEN", "GITHUB_TOKEN")),
+    }
+    with (pathlib.Path(os.environ["HOME"]) / "gh-calls.jsonl").open("a") as stream:
+        stream.write(json.dumps(call) + "\\n")
+    print("GH-OUTPUT-THAT-MUST-NOT-BE-LOGGED")
+    sys.exit(1 if os.environ.get("FAKE_GH_FAIL") else 0)
 if tool == "claude":
     data = json.loads((pathlib.Path(os.environ["CLAUDE_CONFIG_DIR"]) / "settings.json").read_text())
     assert data["forceLoginMethod"] == "claudeai"
@@ -175,7 +207,7 @@ else:
     assert data["auth_mode"] == "chatgpt" and not data.get("OPENAI_API_KEY")
     print("Logged in using ChatGPT", file=sys.stderr)
 '''
-        for tool in ("claude", "codex"):
+        for tool in ("claude", "codex", "gh"):
             path = bin_dir / tool
             path.write_text(program)
             path.chmod(0o700)
@@ -220,6 +252,49 @@ else:
         self.assertNotEqual(result.returncode, 0)
         self.assertNotIn(env["OPENAI_API_KEY"], result.stdout + result.stderr)
         self.assertFalse(self.claude_dir.exists())
+
+    def gh_calls(self):
+        return [json.loads(line) for line in (self.home / "gh-calls.jsonl").read_text().splitlines()]
+
+    @unittest.skipIf(os.geteuid() == 0, "entrypoint intentionally rejects root")
+    def test_github_token_reaches_gh_on_stdin_only(self):
+        gh_token = self.add_github_token()
+        env = self.fake_cli_environment()
+        env["GH_TOKEN"] = "ambient-token-that-must-be-stripped"
+        result = self.run_entrypoint(env, self.env_file)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = self.gh_calls()
+        self.assertEqual([call["args"][:2] for call in calls], [["auth", "login"], ["auth", "setup-git"]])
+        self.assertIn("--with-token", calls[0]["args"])
+        self.assertIn("--insecure-storage", calls[0]["args"])
+        self.assertEqual(calls[0]["stdin"], gh_token + "\n")
+        self.assertEqual(calls[1]["stdin"], "")
+        for call in calls:
+            self.assertNotIn(gh_token, call["args"])
+            self.assertFalse(call["token_in_env"])
+        output = result.stdout + result.stderr
+        self.assertNotIn(gh_token, output)
+        self.assertNotIn("GH-OUTPUT-THAT-MUST-NOT-BE-LOGGED", output)
+        self.assertIn("subscription login recognized", result.stdout)
+
+    @unittest.skipIf(os.geteuid() == 0, "entrypoint intentionally rejects root")
+    def test_without_github_token_gh_is_never_called(self):
+        result = self.run_entrypoint(self.fake_cli_environment(), self.env_file)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((self.home / "gh-calls.jsonl").exists())
+
+    @unittest.skipIf(os.geteuid() == 0, "entrypoint intentionally rejects root")
+    def test_rejected_github_token_is_nonzero_and_redacted(self):
+        gh_token = self.add_github_token()
+        env = self.fake_cli_environment()
+        env["FAKE_GH_FAIL"] = "1"
+        result = self.run_entrypoint(env, self.env_file)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(len(self.gh_calls()), 1)
+        output = result.stdout + result.stderr
+        self.assertIn("gh did not accept GH_TOKEN", output)
+        self.assertNotIn(gh_token, output)
+        self.assertNotIn("GH-OUTPUT-THAT-MUST-NOT-BE-LOGGED", output)
 
 
 if __name__ == "__main__":

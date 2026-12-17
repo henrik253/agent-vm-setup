@@ -1,4 +1,4 @@
-"""Install subscription credentials without evaluating dotenv content or logging secrets."""
+"""Install subscription credentials and an optional GitHub token without evaluating dotenv content or logging secrets."""
 
 import argparse
 import base64
@@ -28,6 +28,9 @@ CONFLICTING_ENV = (
     "OPENAI_IDENTITY_TOKEN_FILE", "OPENAI_FEDERATION_RULE_ID",
 )
 INPUT_KEYS = {"CLAUDE_CODE_OAUTH_TOKEN", "CODEX_AUTH_JSON_B64"}
+OPTIONAL_KEYS = {"GH_TOKEN"}
+# gh refuses to store a login while one of these is set.
+GH_TOKEN_ENV = ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN")
 
 
 def read_env(path):
@@ -45,7 +48,7 @@ def read_env(path):
         if not match:
             raise SetupError(f"Invalid dotenv assignment at line {number}.")
         key, value = match.groups()
-        if key not in INPUT_KEYS:
+        if key not in INPUT_KEYS | OPTIONAL_KEYS:
             raise SetupError(f"Unsupported credential variable at line {number}; use the example file.")
         if key in values:
             raise SetupError(f"Duplicate credential variable at line {number}.")
@@ -56,8 +59,11 @@ def read_env(path):
         if not value or re.search(r"[\s\x00-\x1f\x7f]", value):
             raise SetupError(f"Missing or invalid credential value at line {number}.")
         values[key] = value
-    if values.keys() != INPUT_KEYS:
+    if not INPUT_KEYS <= values.keys():
         raise SetupError("Both CLAUDE_CODE_OAUTH_TOKEN and CODEX_AUTH_JSON_B64 are required.")
+    gh_token = values.get("GH_TOKEN")
+    if gh_token is not None and not re.fullmatch(r"[A-Za-z0-9_]+", gh_token):
+        raise SetupError("GH_TOKEN must be a GitHub personal access token.")
     token = values["CLAUDE_CODE_OAUTH_TOKEN"]
     if not re.fullmatch(r"[A-Za-z0-9._~-]+", token) or token.startswith("sk-ant-api"):
         raise SetupError("Use the subscription token printed by claude setup-token.")
@@ -66,7 +72,7 @@ def read_env(path):
     except (ValueError, UnicodeError, binascii.Error):
         raise SetupError("CODEX_AUTH_JSON_B64 must contain base64-encoded auth.json.") from None
     validate_codex_auth(auth)
-    return token, auth
+    return token, auth, gh_token
 
 
 def validate_codex_auth(auth):
@@ -118,7 +124,9 @@ def codex_config(text):
 
 
 def install_credentials(env_file, claude_dir, codex_dir, replace_codex):
-    token, auth = read_env(env_file)
+    token, auth, gh_token = read_env(env_file)
+    if gh_token and not shutil.which("gh"):
+        raise SetupError("gh is missing; run setup-agent-vm.sh first, or remove GH_TOKEN from the input.")
     settings_path = claude_dir / "settings.json"
     config_path = codex_dir / "config.toml"
     auth_path = codex_dir / "auth.json"
@@ -153,6 +161,31 @@ def install_credentials(env_file, claude_dir, codex_dir, replace_codex):
     else:
         private_write(auth_path, json.dumps(auth, indent=2) + "\n")
     print("Installed subscription credentials with private file permissions.")
+    return gh_token
+
+
+def install_gh_token(gh_token):
+    # The token goes to gh on stdin only, never through arguments or the environment.
+    # --insecure-storage keeps it in gh's private hosts.yml, so it also works over SSH
+    # and for agents that run without an unlocked desktop keyring.
+    env = {key: value for key, value in os.environ.items() if key not in GH_TOKEN_ENV}
+    steps = (
+        (["auth", "login", "--hostname", "github.com", "--with-token", "--insecure-storage"], gh_token + "\n"),
+        (["auth", "setup-git", "--hostname", "github.com"], ""),
+    )
+    for args, stdin_text in steps:
+        try:
+            result = subprocess.run(
+                ["gh", *args], env=env, cwd=Path.home(), input=stdin_text,
+                capture_output=True, text=True, timeout=60, check=False,
+            )
+            accepted = result.returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            accepted = False
+        # Never forward gh output: it can echo account names or the token.
+        if not accepted:
+            raise SetupError("gh did not accept GH_TOKEN; check that it is valid, unexpired and has the scopes in the README.")
+    print("Signed gh in with GH_TOKEN and set it up as the git credential helper.")
 
 
 def check_auth(claude_dir, codex_dir):
@@ -203,7 +236,9 @@ def main():
     claude_dir = Path(os.environ.get("CLAUDE_CONFIG_DIR", str(Path.home() / ".claude"))).expanduser().absolute()
     codex_dir = Path(os.environ.get("CODEX_HOME", str(Path.home() / ".codex"))).expanduser().absolute()
     if not args.check:
-        install_credentials(args.env_file, claude_dir, codex_dir, args.replace_codex_auth)
+        gh_token = install_credentials(args.env_file, claude_dir, codex_dir, args.replace_codex_auth)
+        if gh_token:
+            install_gh_token(gh_token)
     check_auth(claude_dir, codex_dir)
 
 

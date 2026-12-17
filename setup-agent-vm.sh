@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
-# setup-agent-vm.sh — provision an Ubuntu 26.04 VM as an AI-agent workstation.
+# setup-agent-vm.sh — provision an Ubuntu 26.04 Desktop VM as an AI-agent workstation.
+# It uses the desktop the VM already has; no second desktop, remote-desktop server or
+# Docker is installed. Docker, XFCE and xrdp that an earlier version of this script
+# installed are removed.
 #
 # Re-runnable: every step checks before acting, so running it again only fills gaps
 # and refreshes packages.
@@ -9,8 +12,11 @@
 #   ./setup-agent-vm.sh --check         only print versions / service status
 #   ./setup-agent-vm.sh --reset-identity NEW_HOSTNAME
 #                                       run once on a CLONED VM: new hostname,
-#                                       machine-id, SSH host keys, xrdp keys
+#                                       machine-id, SSH host keys
 #   ./setup-agent-vm.sh --yes           skip the snapshot confirmation prompt
+#   ./setup-agent-vm.sh --db-client     only install mongosh, the client for the shared
+#                                       database on the host; changes nothing else. For
+#                                       a VM that was set up before the database existed.
 #
 # Tunables (environment variables):
 #   SWAP_GB=6                 swap file size if the VM has < 4 GB swap (4–8 recommended)
@@ -18,6 +24,8 @@
 #   NEW_HOSTNAME=agent-vm1    optionally set the hostname during setup
 #   NVM_VERSION=v0.40.3       nvm release to install
 #   CDP_PORT=9222             Chrome remote-debugging port for Hermes (localhost only)
+#   MONGO_VERSION=9.0         release series of mongosh, the client for the shared
+#                             database on the host (see setup-host-db.sh)
 
 set -euo pipefail
 
@@ -25,20 +33,24 @@ SWAP_GB="${SWAP_GB:-6}"
 INSTALL_TAILSCALE="${INSTALL_TAILSCALE:-0}"
 NVM_VERSION="${NVM_VERSION:-v0.40.3}"
 CDP_PORT="${CDP_PORT:-9222}"
+MONGO_VERSION="${MONGO_VERSION:-9.0}"
 FALLBACK_CODENAME="noble"
 CHROME_PROFILE="$HOME/.hermes-chrome"
 LOG="$HOME/setup-agent-vm.log"
 
 FALLBACKS=()   # third-party repos that had to use the noble suite
 WARNINGS=()
+RELOGIN_NOTE="Log out/in (or reboot) once so new terminals pick up PATH (nvm, ~/.local/bin)."
+REBOOT_NOTE="Reboot once: parts of the removed software stay active until then. New terminals then also pick up PATH (nvm, ~/.local/bin)."
 
 c_bold=$'\e[1m'; c_green=$'\e[32m'; c_yellow=$'\e[33m'; c_red=$'\e[31m'; c_off=$'\e[0m'
 step() { printf '\n%s==> %s%s\n' "$c_bold" "$*" "$c_off"; }
 warn() { printf '%sWARN: %s%s\n' "$c_yellow" "$*" "$c_off"; WARNINGS+=("$*"); }
 die()  { printf '%sERROR: %s%s\n' "$c_red" "$*" "$c_off" >&2; exit 1; }
 
-export DEBIAN_FRONTEND=noninteractive
-APT=(sudo -E apt-get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold)
+# noninteractive: apt takes package defaults instead of stopping to ask. It is passed
+# through `env` because Ubuntu 26.04's sudo (sudo-rs) ignores `sudo -E`.
+APT=(sudo env DEBIAN_FRONTEND=noninteractive apt-get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold)
 
 # --------------------------------------------------------------------------- helpers
 
@@ -65,10 +77,11 @@ fetch_key() {
 }
 
 # Sets SUITE to this release's codename if the repo publishes it, else to noble.
+# pick_suite NAME BASE [SUBPATH]; SUBPATH is for repos whose suites sit one level deeper.
 pick_suite() {
-  local name=$1 base=$2
-  if curl -fsIL "$base/dists/$CODENAME/InRelease" >/dev/null 2>&1 \
-     || curl -fsIL "$base/dists/$CODENAME/Release" >/dev/null 2>&1; then
+  local name=$1 base=$2 sub=${3:-}
+  if curl -fsIL "$base/dists/$CODENAME$sub/InRelease" >/dev/null 2>&1 \
+     || curl -fsIL "$base/dists/$CODENAME$sub/Release" >/dev/null 2>&1; then
     SUITE=$CODENAME
   else
     SUITE=$FALLBACK_CODENAME
@@ -129,16 +142,13 @@ run_check() {
   ver "uv"            uv --version
   ver "Python (uv)"   uv run --no-project python --version
   ver "gh"            gh --version
-  ver "Docker"        docker --version
-  ver "Docker Compose" docker compose version
+  ver "mongosh"       mongosh --version
   ver "git"           git --version
   ver "ripgrep"       rg --version
   ver "fd"            fdfind --version
   ver "jq"            jq --version
   ver "tmux"          tmux -V
   ver "htop"          htop --version
-  ver "xrdp"          pkgver xrdp
-  ver "xubuntu-core"  pkgver xubuntu-core
   ver "gnome-keyring" pkgver gnome-keyring
   if command -v tailscale >/dev/null; then ver "Tailscale" tailscale version; fi
 
@@ -149,10 +159,6 @@ run_check() {
     else printf "$fmt" "$1" "${c_red}${state:-missing}${c_off}"; fi
   }
   svc ssh
-  svc xrdp
-  svc xrdp-sesman
-  svc docker
-  svc containerd
   svc unattended-upgrades
   if command -v tailscale >/dev/null; then svc tailscaled; fi
   if sudo ufw status | grep -q 'Status: active'; then
@@ -166,17 +172,14 @@ run_check() {
   printf "$fmt" "machine-id" "$(cat /etc/machine-id)"
   printf "$fmt" "swap" "$(free -h | awk '/^Swap:/{print $2" total, "$3" used"}')"
   printf "$fmt" "auto-upgrades" "$(apt-config dump APT::Periodic::Unattended-Upgrade | awk -F'"' '{print $2}')"
-  if id -nG "$USER" | grep -qw docker; then
-    printf "$fmt" "docker group" "${c_green}$USER is a member${c_off}"
-    docker info >/dev/null 2>&1 || printf "$fmt" "" "(log out/in once so this shell picks it up)"
-  else
-    printf "$fmt" "docker group" "${c_red}$USER NOT a member${c_off}"
+  if sudo test -e /etc/sudoers.d/agent-vm-bootstrap; then
+    printf "$fmt" "sudo" "${c_yellow}works without a password while bootstrap.sh runs. If it is not running: sudo rm /etc/sudoers.d/agent-vm-bootstrap${c_off}"
   fi
 
   step "Hermes browser (CDP on 127.0.0.1:$CDP_PORT)"
   local listen; listen=$(ss -Hltn "sport = :$CDP_PORT" | awk '{print $4}' | sort -u)
   if [[ -z $listen ]]; then
-    printf "$fmt" "Chrome CDP" "not running (start 'Hermes Chrome' from the desktop or run hermes-chrome)"
+    printf "$fmt" "Chrome CDP" "not running (start 'Hermes Chrome' from the app menu or run hermes-chrome)"
   elif grep -qvE '^(127\.0\.0\.1|\[::1\]):' <<<"$listen"; then
     printf "$fmt" "Chrome CDP" "${c_red}EXPOSED on $listen — stop it!${c_off}"
   else
@@ -185,6 +188,24 @@ run_check() {
   fi
   printf "$fmt" "Hermes CDP config" "$(grep -h '^BROWSER_CDP_URL=' "$HOME/.hermes/.env" 2>/dev/null || echo "${c_red}missing${c_off}")"
   if sudo ufw status | grep -q "$CDP_PORT.*DENY"; then printf "$fmt" "ufw $CDP_PORT" "explicitly denied"; fi
+
+  step "Shared database (MongoDB on the host)"
+  if [[ ! -s $HOME/.config/agent-vm/db.env || ! -x $HOME/.local/bin/agent-db ]]; then
+    printf "$fmt" "agent-db" "no login yet (on the host: ./setup-host-db.sh --add-vm $(hostname))"
+  elif [[ $(timeout 20 agent-db --eval 'db.runCommand({ping: 1}).ok' </dev/null 2>/dev/null) == 1 ]]; then
+    printf "$fmt" "agent-db" "${c_green}signed in, the host answers${c_off}"
+  else
+    printf "$fmt" "agent-db" "${c_red}login installed, but the host's database does not answer${c_off}"
+  fi
+
+  step "Agent monitor (dashboard on the host)"
+  if [[ ! -f $HOME/.config/systemd/user/agent-collector.service ]]; then
+    printf "$fmt" "collector" "not installed (on the host: ./setup-host-monitor.sh --add-vm $(hostname))"
+  elif [[ $(systemctl --user is-active agent-collector 2>/dev/null || true) == active ]]; then
+    printf "$fmt" "collector" "${c_green}running, reports what the agents here do${c_off}"
+  else
+    printf "$fmt" "collector" "${c_red}installed, but not running (journalctl --user -u agent-collector)${c_off}"
+  fi
 }
 
 # --------------------------------------------------------------------------- clone reset
@@ -211,13 +232,6 @@ reset_identity() {
   sudo ssh-keygen -A
   sudo systemctl restart ssh
 
-  # xrdp TLS cert (snakeoil) + RSA keys
-  if dpkg -s xrdp >/dev/null 2>&1; then
-    sudo make-ssl-cert generate-default-snakeoil --force-overwrite
-    sudo xrdp-keygen xrdp auto >/dev/null 2>&1 || true
-    sudo systemctl restart xrdp
-  fi
-
   # Tailscale node identity must not be shared
   if sudo test -f /var/lib/tailscale/tailscaled.state; then
     sudo systemctl stop tailscaled
@@ -233,6 +247,8 @@ From your client, remove the old host key:  ssh-keygen -R <old-ip-or-hostname>
 If you cloned AFTER signing in to tools, both VMs now share those sessions/tokens
 (~/.claude*, ~/.codex, ~/.hermes, ~/.config/gh, $CHROME_PROFILE, keyring).
 Sign out and back in on this VM, or wipe those dirs, so each VM has its own credentials.
+If the original used the shared database, give this VM its own login from the host:
+  ./setup-host-db.sh --add-vm $new
 EOF
 }
 
@@ -247,7 +263,9 @@ preflight() {
   [[ $VERSION_ID == 26.04 ]] || warn "written for Ubuntu 26.04, this is $VERSION_ID ($CODENAME) — continuing"
   case $ARCH in amd64|arm64) ;; *) die "unsupported architecture $ARCH" ;; esac
   echo "Ubuntu $VERSION_ID ($CODENAME), $ARCH, user $USER"
-  sudo -v
+  # Ask for the password once, unless sudo already works without one, as it does while
+  # bootstrap.sh runs. There `sudo -v` would fail: it wants a terminal even then.
+  sudo -n true 2>/dev/null || sudo -v
   # keep sudo alive for the run
   while true; do sudo -n true; sleep 50; kill -0 "$$" 2>/dev/null || exit; done 2>/dev/null &
 }
@@ -271,6 +289,95 @@ set_hostname() {
   sudo sed -i "s/^127\.0\.1\.1.*/127.0.1.1\t$NEW_HOSTNAME/" /etc/hosts
 }
 
+# Earlier versions of this script installed Docker; it is no longer part of the setup.
+# This undoes exactly that install. The marker is the apt source that version wrote, so
+# a Docker set up any other way is left alone.
+remove_old_docker() {
+  local src=/etc/apt/sources.list.d/docker.sources key=/etc/apt/keyrings/docker.gpg
+  grep -qs "^Signed-By: $key\$" "$src" || return 0
+  step "Removing Docker (installed by an earlier version of this script)"
+
+  # Ask the daemon what it holds while it still runs: its data is deleted only if empty.
+  local held
+  held=$(sudo sh -c 'docker ps -aq && docker images -q && docker volume ls -q' 2>/dev/null) || held=unknown
+
+  local pkgs=() p
+  for p in docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin \
+           docker-ce-rootless-extras docker-model-plugin; do
+    if dpkg -s "$p" >/dev/null 2>&1; then pkgs+=("$p"); fi
+  done
+  if ((${#pkgs[@]})); then "${APT[@]}" purge "${pkgs[@]}"; fi
+  sudo rm -f "$src" "$key"
+  if id -nG "$USER" | grep -qw docker; then sudo gpasswd -d "$USER" docker >/dev/null; fi
+
+  if [[ -z $held ]]; then
+    sudo rm -rf /var/lib/docker /var/lib/containerd
+  else
+    warn "Docker's data was kept: it holds containers, images or volumes, or could not be checked. To delete it: sudo rm -rf /var/lib/docker /var/lib/containerd"
+  fi
+  RELOGIN_NOTE=$REBOOT_NOTE   # Docker's network bridge and firewall rules stay until then
+}
+
+is_installed() { [[ $(dpkg-query -W -f='${db:Status-Status}' "$1" 2>/dev/null) == installed ]]; }
+
+# Make GDM the login screen. systemd starts whatever the link points at, and gdm3's
+# package scripts rebuild the link from the file on every upgrade, so both are set.
+use_gdm() {
+  local unit=/lib/systemd/system/gdm3.service link=/etc/systemd/system/display-manager.service
+  [[ -e $unit ]] || return 0
+  # Leave a working choice alone; only replace lightdm or a link that points nowhere.
+  if [[ -e $link && $(readlink -f "$link") != */lightdm.service ]]; then return 0; fi
+  echo /usr/sbin/gdm3 | sudo tee /etc/X11/default-display-manager >/dev/null
+  sudo ln -sf "$unit" "$link"
+}
+
+# Earlier versions of this script added an XFCE desktop and xrdp next to the VM's own
+# desktop. This removes them again. The marker is the polkit rule that version wrote;
+# it is deleted last, so an interrupted removal is picked up by the next run.
+remove_old_desktop() {
+  local rule=/etc/polkit-1/rules.d/45-xrdp-colord.rules
+  sudo test -e "$rule" || return 0
+  step "Removing XFCE and xrdp (installed by an earlier version of this script)"
+
+  local pkgs=() p
+  for p in xubuntu-core xubuntu-desktop-minimal xrdp xorgxrdp; do
+    if dpkg -s "$p" >/dev/null 2>&1; then pkgs+=("$p"); fi
+  done
+  if ((${#pkgs[@]})); then
+    if [[ -n ${XRDP_SESSION:-} || ${XDG_CURRENT_DESKTOP:-} == *XFCE* ]]; then
+      warn "XFCE and xrdp were not removed: this run was started inside the XFCE or xrdp session that the removal would break. Run the script again over SSH or from the VM's GNOME desktop."
+      return 0
+    fi
+    # Dry run first: go ahead only if GNOME is installed and the removal leaves it alone.
+    local plan
+    if ! is_installed gdm3 || ! plan=$("${APT[@]}" -s purge --autoremove "${pkgs[@]}") \
+       || grep -qE '^(Remv|Purg) (gdm3|gnome-shell|ubuntu-session) ' <<<"$plan"; then
+      warn "XFCE and xrdp were left installed: apt's dry run failed, or the removal would leave this VM without a GNOME desktop."
+      return 0
+    fi
+    # Removing lightdm stops it, which would end the desktop session it is running.
+    if systemctl is-active --quiet lightdm; then
+      use_gdm
+      RELOGIN_NOTE=$REBOOT_NOTE
+      warn "XFCE and xrdp were not removed yet: the XFCE login screen (lightdm) is running, and removing it would end the desktop session. GDM is the login screen from the next boot. Reboot, then run this script again."
+      return 0
+    fi
+    # --autoremove also takes what was installed only for them (and anything else apt
+    # already considered unused).
+    "${APT[@]}" purge --autoremove "${pkgs[@]}"
+  fi
+  use_gdm   # lightdm's removal leaves the display-manager link pointing at nothing
+
+  # Files the earlier version wrote. Anything you added to them is kept.
+  if [[ $(cat "$HOME/.xsession" 2>/dev/null) == startxfce4 ]]; then rm -f "$HOME/.xsession"; fi
+  if [[ -f $HOME/.xsessionrc ]]; then
+    sed -i -E '/^export XDG_(SESSION_DESKTOP=xubuntu|CURRENT_DESKTOP=XFCE|DATA_DIRS=.*xfce4.*|CONFIG_DIRS=.*xdg-xubuntu.*)$/d' "$HOME/.xsessionrc"
+    if [[ ! -s $HOME/.xsessionrc ]]; then rm -f "$HOME/.xsessionrc"; fi
+  fi
+  sudo rm -f "$rule"
+  RELOGIN_NOTE=$REBOOT_NOTE
+}
+
 base_packages() {
   step "Base packages"
   "${APT[@]}" update
@@ -278,8 +385,8 @@ base_packages() {
   "${APT[@]}" install \
     git curl wget ca-certificates gnupg build-essential unzip xdg-utils python3 \
     ripgrep fd-find jq tmux htop openssh-server \
-    fonts-noto fonts-noto-color-emoji \
-    software-properties-common apt-transport-https libatomic1 \
+    fonts-noto-color-emoji gnome-keyring libsecret-1-0 \
+    software-properties-common libatomic1 \
     unattended-upgrades ufw
   mkdir -p "$HOME/.local/bin"
   ln -sf "$(command -v fdfind)" "$HOME/.local/bin/fd"
@@ -290,7 +397,8 @@ base_packages() {
 setup_swap() {
   step "Swap"
   local have_mb; have_mb=$(free -m | awk '/^Swap:/{print $2}')
-  if (( have_mb >= 4096 )); then
+  # 3900, not 4096: a 4 GiB swap file reports as 4095 MB
+  if (( have_mb >= 3900 )); then
     echo "Already ${have_mb} MB swap, leaving it alone."
     return
   fi
@@ -314,41 +422,6 @@ APT::Periodic::Unattended-Upgrade "1";
 APT::Periodic::AutocleanInterval "7";
 EOF
   sudo systemctl enable --now unattended-upgrades
-}
-
-setup_desktop() {
-  step "XFCE desktop + xrdp + keyring"
-  "${APT[@]}" install xubuntu-core xrdp xorgxrdp gnome-keyring libsecret-1-0 libsecret-tools seahorse dbus-x11
-
-  sudo adduser xrdp ssl-cert >/dev/null
-  # xrdp sessions start XFCE
-  echo "startxfce4" >"$HOME/.xsession"
-  chmod +x "$HOME/.xsession"
-  cat >"$HOME/.xsessionrc" <<'EOF'
-export XDG_SESSION_DESKTOP=xubuntu
-export XDG_CURRENT_DESKTOP=XFCE
-export XDG_DATA_DIRS=/usr/share/xfce4:/usr/local/share:/usr/share:/var/lib/snapd/desktop
-export XDG_CONFIG_DIRS=/etc/xdg/xdg-xubuntu:/etc/xdg
-EOF
-
-  # Unlock gnome-keyring with the xrdp login password, so Chrome/Antigravity/gh logins persist
-  local pam=/etc/pam.d/xrdp-sesman
-  if ! grep -q pam_gnome_keyring "$pam"; then
-    sudo sed -i '/^@include common-auth/a auth optional pam_gnome_keyring.so' "$pam"
-    sudo sed -i '/^@include common-session/a session optional pam_gnome_keyring.so auto_start' "$pam"
-  fi
-
-  # Stop the "authentication required to create a color managed device" popups in xrdp
-  sudo tee /etc/polkit-1/rules.d/45-xrdp-colord.rules >/dev/null <<'EOF'
-polkit.addRule(function(action, subject) {
-  if (action.id.indexOf("org.freedesktop.color-manager.") == 0 && subject.local !== true) {
-    return polkit.Result.YES;
-  }
-});
-EOF
-
-  sudo systemctl enable --now xrdp xrdp-sesman
-  sudo systemctl restart xrdp
 }
 
 setup_chrome() {
@@ -398,18 +471,15 @@ setup_gh() {
   "${APT[@]}" install gh
 }
 
-setup_docker() {
-  step "Docker Engine"
-  for p in docker.io docker-compose docker-compose-v2 docker-doc podman-docker containerd runc; do
-    dpkg -s "$p" >/dev/null 2>&1 && "${APT[@]}" remove "$p"
-  done
-  fetch_key https://download.docker.com/linux/ubuntu/gpg /etc/apt/keyrings/docker.gpg
-  pick_suite "Docker" https://download.docker.com/linux/ubuntu
-  write_sources docker https://download.docker.com/linux/ubuntu "$SUITE" stable /etc/apt/keyrings/docker.gpg
+setup_mongosh() {
+  step "MongoDB shell (client for the shared database on the host)"
+  local base=https://repo.mongodb.org/apt/ubuntu major=${MONGO_VERSION%%.*} key
+  key=/etc/apt/keyrings/mongodb-server-$major.gpg
+  pick_suite "MongoDB" "$base" "/mongodb-org/$MONGO_VERSION"
+  fetch_key "https://pgp.mongodb.com/server-$major.asc" "$key"
+  write_sources mongodb-org "$base" "$SUITE/mongodb-org/$MONGO_VERSION" multiverse "$key"
   "${APT[@]}" update
-  "${APT[@]}" install docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
-  sudo systemctl enable --now docker containerd
-  sudo usermod -aG docker "$USER"
+  "${APT[@]}" install mongodb-mongosh
 }
 
 setup_tailscale() {
@@ -480,7 +550,7 @@ setup_hermes_chrome() {
   step "Dedicated Chrome profile for Hermes (CDP on 127.0.0.1:$CDP_PORT)"
   local bin; bin=$(chrome_bin)
   [[ -n $bin ]] || { warn "no Chrome/Chromium found, skipping Hermes browser setup"; return; }
-  mkdir -p "$CHROME_PROFILE" "$HOME/.local/bin" "$HOME/.local/share/applications" "$HOME/.config/autostart"
+  mkdir -p "$CHROME_PROFILE" "$HOME/.local/bin" "$HOME/.local/share/applications"
   chmod 700 "$CHROME_PROFILE"
 
   cat >"$HOME/.local/bin/hermes-chrome" <<EOF
@@ -509,7 +579,9 @@ Icon=$( [[ $bin == *google-chrome* ]] && echo google-chrome || echo chromium )
 Terminal=false
 Categories=Network;WebBrowser;"
   echo "$desktop" >"$HOME/.local/share/applications/hermes-chrome.desktop"
-  echo "$desktop" >"$HOME/.config/autostart/hermes-chrome.desktop"
+  # Started on demand from the app menu. Remove the autostart entry that earlier
+  # versions of this script created, so an idle Chrome doesn't hold RAM after login.
+  rm -f "$HOME/.config/autostart/hermes-chrome.desktop"
 
   # Point Hermes' browser tools at that Chrome
   mkdir -p "$HOME/.hermes"
@@ -522,18 +594,13 @@ Categories=Network;WebBrowser;"
 
 setup_firewall() {
   step "ufw firewall"
-  # RDP only from private networks (LAN, VM NAT networks) and Tailscale, never the internet
-  local allow="10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10"
   sudo ufw default deny incoming
   sudo ufw default allow outgoing
   sudo ufw allow OpenSSH comment 'ssh'
-  # Drop old RDP rules so re-runs don't accumulate duplicates
+  # Remove the 3389/tcp rules that earlier versions of this script added
   while sudo ufw status numbered | grep -q '3389/tcp'; do
     local n; n=$(sudo ufw status numbered | grep '3389/tcp' | head -n1 | sed -E 's/^\[ *([0-9]+)\].*/\1/')
     sudo ufw --force delete "$n" >/dev/null
-  done
-  for cidr in $allow; do
-    sudo ufw allow from "$cidr" to any port 3389 proto tcp comment 'rdp'
   done
   sudo ufw deny "$CDP_PORT"/tcp comment 'never expose Chrome CDP'
   sudo ufw --force enable
@@ -556,19 +623,20 @@ ${c_bold}Sign-ins left for you (none were done by this script):${c_off}
   Claude/Codex  subscription credentials: transfer your .env over SSH, then run
                 './setup-agent-auth.sh /path/to/.env' (see README for preparation/download).
                 Or sign in manually: 'claude auth login' and 'codex login --device-auth'.
-  Antigravity   open it from the XFCE menu over RDP -> sign in with your Google account
-  Hermes        'hermes setup' (full wizard) or 'hermes model' to pick provider + key/OAuth
-                ('hermes setup --portal' for Nous Portal). Then in 'hermes': /browser status
-  gh            'gh auth login' (GitHub.com -> HTTPS -> login with a web browser), then 'gh auth setup-git'
-  Chrome        the 'Hermes Chrome' window (profile $CHROME_PROFILE): sign in to the sites the
-                agent should use. Keep it a dedicated agent account, not your personal one.
+  gh            put GH_TOKEN in that .env, or run 'gh auth login' and then 'gh auth setup-git'
+  Hermes        'hermes model' -> "ChatGPT or Codex Subscription". It can import the Codex
+                login installed above; otherwise it shows a device code. ('hermes setup' is
+                the full wizard for other providers.) Then in 'hermes': /browser status
+  Antigravity   open it from the app menu -> sign in with your Google account
+  Chrome        start 'Hermes Chrome' from the app menu when Hermes should browse (profile
+                $CHROME_PROFILE) and sign in to the sites the agent should use.
+                Keep it a dedicated agent account, not your personal one.
   Tailscale     $( [[ $INSTALL_TAILSCALE == 1 ]] && echo "'sudo tailscale up' and open the printed URL" || echo "(not installed; re-run with INSTALL_TAILSCALE=1)" )
+  Shared DB     on the HOST, './setup-host-db.sh --add-vm $(hostname)' gives this VM its login
+                for the shared database and the 'agent-db' command (README, "Connect a VM").
 
 ${c_bold}Next:${c_off}
-  - Log out/in (or reboot) once so the docker group and PATH (nvm, ~/.local/bin) apply.
-  - Connect with Remote Desktop to $(hostname -I | awk '{print $1}'):3389 and log in as $USER.
-    Log out of any local console desktop session for $USER first — xrdp can't share it.
-  - Docker-published ports (-p) bypass ufw; bind them to 127.0.0.1 unless you mean to expose them.
+  - $RELOGIN_NOTE
   ${c_yellow}${c_bold}- Take the post-setup VM snapshot now.${c_off}
 EOF
 }
@@ -579,9 +647,16 @@ main() {
   case ${1:-} in
     --check) . /etc/os-release; CODENAME=$VERSION_CODENAME; run_check; exit ;;
     --reset-identity) reset_identity "${2:-}"; exit ;;
+    --db-client)
+      preflight
+      sudo install -d -m 0755 /etc/apt/keyrings
+      setup_mongosh
+      if ((${#FALLBACKS[@]})); then printf 'Note: %s\n' "${FALLBACKS[@]}"; fi
+      echo "mongosh $(mongosh --version) is installed. Now, on the host: ./setup-host-db.sh --add-vm $(hostname)"
+      exit ;;
     --yes) ASSUME_YES=1 ;;
     "") ;;
-    -h|--help) sed -n '2,25p' "$0"; exit ;;
+    -h|--help) sed -n '2,/^$/p' "$0"; exit ;;
     *) die "unknown option $1 (see --help)" ;;
   esac
 
@@ -590,14 +665,15 @@ main() {
   preflight
   snapshot_reminder
   set_hostname
+  remove_old_docker
+  remove_old_desktop
   base_packages
   setup_swap
   setup_unattended_upgrades
-  setup_desktop
   setup_chrome
   setup_antigravity
   setup_gh
-  setup_docker
+  setup_mongosh
   setup_tailscale
   setup_node
   setup_uv
