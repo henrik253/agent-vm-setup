@@ -1,0 +1,131 @@
+/* Colours, type and spacing. One rule runs through the whole app: the chrome is ink on
+   paper, and colour appears only where it says something: a status, or a data series. */
+
+:root {
+  color-scheme: light;
+
+  --page: #eceff2;
+  --surface: #ffffff;
+  --surface-2: #f4f6f8;
+  --ink: #17202b;
+  --ink-2: #56616e;
+  --ink-3: #7b8591;
+  --rule: #d6dbe1;
+  --rule-soft: #e7eaee;
+  --wash: rgba(23, 32, 43, 0.05);
+  --selected: rgba(23, 32, 43, 0.09);
+  --on-ink: #ffffff;
+
+  /* Status. Never used for a data series, and always shown with a shape and a label. */
+  --good: #0aac23;
+  --warning: #fbb315;
+  --serious: #f18a59;
+  --critical: #dc3c3d;
+  --idle: #9aa3ad;
+  --critical-text: #b3261e;
+
+  /* Data series, in this fixed order. The order is what keeps neighbours apart for
+     colour-blind readers; it was checked with the dataviz validator on both surfaces. */
+  --s1: #257de0;
+  --s2: #f47230;
+  --s3: #00b894;
+  --s4: #f2a600;
+  --s5: #ee7fac;
+  --s6: #008a17;
+  --s7: #6a4ce2;
+  --s8: #ec4647;
+  --s-other: #9aa3ad;
+  --grid: #e7eaee;
+  --axis: #c2c8cf;
+  --meter-track: #cce3fd;
+  --meter-fill: #257de0;
+  --meter-track-warning: #fdecc0;
+  --meter-track-critical: #f8d2d2;
+
+  --sans: "Instrument Sans Variable", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --mono: "Commit Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+
+  --t-small: 0.8125rem;   /* 13 */
+  --t-base: 0.875rem;     /* 14 */
+  --t-body: 0.9375rem;    /* 15, for text that is read at length */
+  --t-lead: 1.0625rem;    /* 17 */
+  --t-title: 1.3125rem;   /* 21 */
+  --t-display: 1.75rem;   /* 28 */
+
+  --radius-s: 4px;
+  --radius-m: 8px;
+  --radius-l: 12px;
+  --bar: 3.25rem;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:where(:not([data-theme="light"])) {
+    color-scheme: dark;
+
+    --page: #0e1013;
+    --surface: #15181d;
+    --surface-2: #1c2026;
+    --ink: #e9ecef;
+    --ink-2: #a0a8b2;
+    --ink-3: #77808b;
+    --rule: #2d323a;
+    --rule-soft: #22262d;
+    --wash: rgba(255, 255, 255, 0.05);
+    --selected: rgba(255, 255, 255, 0.1);
+    --on-ink: #0e1013;
+
+    --idle: #6b7480;
+    --critical-text: #f08b8b;
+
+    --s1: #338ced;
+    --s2: #e76624;
+    --s3: #00a888;
+    --s4: #d28e05;
+    --s5: #e24d8b;
+    --s6: #0aac23;
+    --s7: #9887ef;
+    --s8: #eb6263;
+    --s-other: #6b7480;
+    --grid: #262b32;
+    --axis: #474d56;
+    --meter-track: #17304f;
+    --meter-fill: #338ced;
+    --meter-track-warning: #4a3a0c;
+    --meter-track-critical: #4d1f20;
+  }
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  --page: #0e1013;
+  --surface: #15181d;
+  --surface-2: #1c2026;
+  --ink: #e9ecef;
+  --ink-2: #a0a8b2;
+  --ink-3: #77808b;
+  --rule: #2d323a;
+  --rule-soft: #22262d;
+  --wash: rgba(255, 255, 255, 0.05);
+  --selected: rgba(255, 255, 255, 0.1);
+  --on-ink: #0e1013;
+
+  --idle: #6b7480;
+  --critical-text: #f08b8b;
+
+  --s1: #338ced;
+  --s2: #e76624;
+  --s3: #00a888;
+  --s4: #d28e05;
+  --s5: #e24d8b;
+  --s6: #0aac23;
+  --s7: #9887ef;
+  --s8: #eb6263;
+  --s-other: #6b7480;
+  --grid: #262b32;
+  --axis: #474d56;
+  --meter-track: #17304f;
+  --meter-fill: #338ced;
+  --meter-track-warning: #4a3a0c;
+  --meter-track-critical: #4d1f20;
+}

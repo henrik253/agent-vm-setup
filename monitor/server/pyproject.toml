@@ -1,0 +1,15 @@
+[project]
+name = "agent-monitor"
+version = "0.1.0"
+description = "Web application on the host that shows what the agents in the agent VMs are doing."
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn>=0.30",
+    "pymongo>=4.13",
+    "pillow>=10",
+]
+
+# Not a package to build or install: it runs from this directory as `python -m agent_monitor`.
+[tool.uv]
+package = false
