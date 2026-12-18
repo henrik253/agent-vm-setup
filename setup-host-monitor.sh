@@ -39,7 +39,8 @@ set -euo pipefail
 CONF_DIR="$HOME/.config/agent-vm"
 MONITOR_ENV="$CONF_DIR/monitor.env"
 ADMIN_ENV="$CONF_DIR/host-db-admin.env"
-SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+# Empty, not unbound, when the text is eval-ed (as the tests do): then the current folder.
+SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]-}")" && pwd)
 SERVER_DIR="$SCRIPT_DIR/monitor/server"
 WEB_DIR="$SCRIPT_DIR/monitor/web"
 UNIT=/etc/systemd/system/agent-monitor.service

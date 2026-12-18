@@ -558,8 +558,13 @@ class CheckTests(Sandbox):
         self.assertIn("cannot connect", lines["agent VMs"])
 
     def test_without_any_of_the_tools_the_check_still_finishes(self):
-        for name in ("systemctl", "ss", "ip", "ufw", "tailscale"):
-            (self.home / "bin" / name).unlink()
+        # Deleting a fake would let the real tool in /usr/bin answer, and on a host with
+        # the monitor installed it reports the real service. A fake that fails as a
+        # missing command does is "not installed" on every machine. tailscale goes
+        # altogether: the check asks `command -v` for it.
+        for name in ("systemctl", "ss", "ip", "ufw"):
+            (self.home / "bin" / name).write_text('#!/bin/sh\necho "$0: command not found" >&2\nexit 127\n')
+        (self.home / "bin" / "tailscale").unlink()
         result, lines = self.check(FAKE_NOTHING_RUNS="1")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("missing", lines["agent-monitor"])
