@@ -356,6 +356,28 @@ to renew the password.
 
 This installs the collector in the VM. It needs the database login from step 3.
 
+### 5. Memory (optional)
+
+```bash
+ssh agent-vm1 bash -s -- agent-vm1 < scripts/enroll-vm-vault.sh
+```
+
+This gives the agents of the VM a memory of their own: `~/vault`, an Obsidian vault (a
+folder of Markdown notes) in a git repo, with the private GitHub repo `agent-vm1-vault`
+as its remote, and tells each agent to read and keep it. It needs `gh` signed in and a
+git name and email in the VM. The shared database stays the place where the VMs
+coordinate. On a VM that was installed anew, the same command fetches the vault back.
+The VM's GitHub token must reach that repo: for a fine-grained token, add the repo
+under "Only select repositories" with "Contents: Read and write". If the token may not
+create repos, create it on the host first: `gh repo create agent-vm1-vault --private`.
+
+The agents use the vault through the tool `agent-vault` (search, read, write, log,
+archive, check), which `setup-agent-vm.sh` installs. Notes sit in `how-to/`, `sites/`,
+`projects/`, `decisions/` and `notes/`, each with a header (summary, tags, date);
+outdated ones go to `archive/`, and nothing is deleted. The job `vault-tidy` merges
+duplicates, fixes links and rewrites the index once a week:
+`AGENT_JOBS="inbox-check vault-tidy" ./setup-agent-vm.sh` in the VM.
+
 ## Run
 
 ### The agents
@@ -400,6 +422,10 @@ credentials carried the mail account.
 **Tools and jobs.** Every extra tool is listed in `tools/registry.json`, and
 `setup-agent-vm.sh` installs exactly those. A scheduled job is listed in
 `jobs/registry.json` and runs in the VMs that choose it:
+**The memory.** The tool `agent-vault` reads and writes the VM's own notes in `~/vault`
+and nothing outside it ("Connect a VM", step 5). It refuses text shaped like a password
+or token, and commits and pushes every change.
+
 
 ```bash
 AGENT_JOBS="inbox-check" ./setup-agent-vm.sh     # this VM runs the job from now on

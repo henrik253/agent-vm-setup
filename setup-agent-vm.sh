@@ -27,7 +27,7 @@
 #                             Codex control (localhost only)
 #   MONGO_VERSION=9.0         release series of mongosh, the client for the shared
 #                             database on the host (see setup-host-db.sh)
-#   AGENT_JOBS="inbox-check"  scheduled jobs this VM runs (names from jobs/registry.json),
+#   AGENT_JOBS="inbox-check vault-tidy"   scheduled jobs this VM runs (names from jobs/registry.json),
 #                             kept for later runs; AGENT_JOBS="" runs none
 
 set -euo pipefail
@@ -753,6 +753,25 @@ EOF
   unregister_tool agent-mail
 }
 
+# agent-vault: this VM's own memory (~/vault, an Obsidian vault), for Claude Code, Codex
+# and the vault-tidy job. Standard library only, so it runs on the system Python. The
+# vault itself comes from the host: scripts/enroll-vm-vault.sh.
+setup_vault_tool() {
+  step "Memory tool for Claude Code and Codex (agent-vault)"
+  load_user_path
+  local lib="$HOME/.local/lib/agent-tools" tool="$HOME/.local/bin/agent-vault-mcp"
+  install -d -m 0755 "$lib" "$HOME/.local/bin"
+  install -m 0644 "$REPO_DIR/tools/agent-vault/agent_vault.py" "$lib/agent_vault.py"
+  cat >"$tool" <<EOF
+#!/usr/bin/env bash
+# agent-vault: this VM's memory in ~/vault, for Claude Code, Codex and scheduled jobs.
+# Written by setup-agent-vm.sh from tools/agent-vault/agent_vault.py.
+exec /usr/bin/python3 -I "$lib/agent_vault.py" "\$@"
+EOF
+  chmod +x "$tool"
+  register_tool agent-vault "$tool"
+}
+
 # The jobs this VM runs: AGENT_JOBS if set (and then remembered), else what was remembered.
 enabled_jobs() {
   if [[ -n ${AGENT_JOBS+set} ]]; then
@@ -1045,6 +1064,7 @@ main() {
   setup_agent_chrome
   setup_browser_tool
   setup_mail_tool
+  setup_vault_tool
   setup_jobs
   setup_remote_control
   setup_firewall

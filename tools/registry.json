@@ -42,6 +42,20 @@
         "antigravity"
       ],
       "source": "written by scripts/enroll-vm-db.sh (mongosh with the VM's login)"
+    },
+    {
+      "name": "agent-vault",
+      "title": "Memory",
+      "kind": "mcp",
+      "scope": "agents",
+      "command": "agent-vault-mcp",
+      "summary": "This VM's own memory, an Obsidian vault in ~/vault: vault_search, vault_read, vault_write, vault_log, vault_archive and vault_check.",
+      "access": "Reads and writes Markdown notes inside ~/vault and nothing outside it. Never deletes: old notes go to archive/, and git keeps every version. Refuses text shaped like a password or token.",
+      "agents": [
+        "claude-code",
+        "codex"
+      ],
+      "source": "tools/agent-vault/agent_vault.py in this repo"
     }
   ]
 }

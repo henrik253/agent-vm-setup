@@ -13,11 +13,14 @@ owns the machines. This file is for you.
 | `setup-agent-auth.sh`, `scripts/setup_agent_auth.py` | VM | Install the subscription credentials that the host sends over |
 | `setup-host-db.sh` | host | The shared MongoDB, and one database login per VM |
 | `scripts/enroll-vm-db.sh` | VM | Sent over SSH by `setup-host-db.sh --add-vm` |
+| `setup-host-firewall.sh` | host | Turns on ufw: what the VMs and the home network may reach on the host |
+| `scripts/enroll-vm-vault.sh` | VM | Sent over SSH from the host: the VM's own memory, an Obsidian vault in a private GitHub repo |
 | `setup-host-monitor.sh` | host | The agent monitor: its server, database login, firewall rules, Tailscale |
 | `scripts/enroll-vm-monitor.sh` | VM | Sent over SSH by `setup-host-monitor.sh --add-vm`; installs the collector |
 | `monitor/collector/` | VM | Python: reads the agents' session logs, reports to the database `agents_monitor` |
 | `monitor/server/` | host | Python (FastAPI): the dashboard's API, sign-in, live stream, VM screens |
 | `monitor/web/` | host | React and TypeScript: the dashboard, built to `monitor/web/dist/` |
+| `tools/agent-vault/` | VM | The memory tool for `~/vault`; one Python file per tool topic, standard library only |
 | `tools/registry.json`, `tools/agent-mail/` | VM | The agents' extra tools; `setup-agent-vm.sh` installs exactly these |
 | `jobs/registry.json` | VM | Scheduled agent runs, chosen per VM with `AGENT_JOBS` |
 | `tests/` | anywhere | Unit tests, with fake CLIs |
@@ -102,7 +105,7 @@ Checks:
 
 ```bash
 bash -n bootstrap.sh setup-agent-vm.sh setup-agent-auth.sh setup-host-db.sh scripts/enroll-vm-db.sh \
-        setup-host-monitor.sh scripts/enroll-vm-monitor.sh
+        setup-host-monitor.sh scripts/enroll-vm-monitor.sh setup-host-firewall.sh scripts/enroll-vm-vault.sh
 python3 -m unittest discover -s tests
 ```
 

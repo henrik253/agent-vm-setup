@@ -1,0 +1,108 @@
+"""scripts/enroll-vm-vault.sh, with a fake gh whose "GitHub" is a bare repo on disk."""
+
+import os
+import subprocess
+import tempfile
+import textwrap
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+ENROLL = ROOT / "scripts/enroll-vm-vault.sh"
+
+FAKE_GH = textwrap.dedent('''\
+    #!/usr/bin/env bash
+    echo "$*" >>"$FAKE/calls"
+    case "$1 $2" in
+      "auth status") [[ ! -e $FAKE/signed-out ]] ;;
+      "api user") echo someone ;;
+      "repo create") git init --quiet --bare -b main "$FAKE/remote.git" ;;
+      "repo clone") git clone --quiet "$FAKE/remote.git" "$4" ;;
+      "repo view")
+        [[ -d $FAKE/remote.git ]] || exit 1
+        case "$*" in *visibility*) cat "$FAKE/visibility" 2>/dev/null || echo PRIVATE ;; *) echo "$FAKE/remote.git" ;; esac ;;
+      *) exit 1 ;;
+    esac
+''')
+
+
+class VaultTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.home = Path(self.tmp.name) / "home"
+        self.fake = Path(self.tmp.name) / "fake"
+        bin_dir = Path(self.tmp.name) / "bin"
+        for folder in (self.home, self.fake, bin_dir):
+            folder.mkdir()
+        (bin_dir / "gh").write_text(FAKE_GH)
+        (bin_dir / "gh").chmod(0o755)
+        self.env = {"HOME": str(self.home), "FAKE": str(self.fake), "PATH": f"{bin_dir}:{os.environ['PATH']}",
+                    "GIT_CONFIG_NOSYSTEM": "1"}
+        subprocess.run(["git", "config", "--global", "user.name", "Test"], env=self.env, check=True)
+        subprocess.run(["git", "config", "--global", "user.email", "test@example.com"], env=self.env, check=True)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def run_script(self, name="agent-vm9"):
+        return subprocess.run(["bash", "-s", "--", name], input=ENROLL.read_text(), env=self.env,
+                              capture_output=True, text=True)
+
+    def test_creates_a_private_repo_pushes_and_tells_the_agents(self):
+        result = self.run_script()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = (self.fake / "calls").read_text()
+        self.assertIn("repo create someone/agent-vm9-vault --private", calls)
+        log = subprocess.run(["git", "--git-dir", str(self.fake / "remote.git"), "ls-tree", "-r", "--name-only", "main"],
+                             capture_output=True, text=True, check=True).stdout.split()
+        self.assertIn("index.md", log)
+        self.assertIn(".obsidian/app.json", log)
+        for file in (".claude/CLAUDE.md", ".codex/AGENTS.md", ".gemini/AGENTS.md"):
+            self.assertIn("~/vault", (self.home / file).read_text())
+
+    def test_rerun_keeps_notes_and_other_instructions_and_creates_nothing_twice(self):
+        (self.home / ".claude").mkdir()
+        (self.home / ".claude/CLAUDE.md").write_text("# Mine\n\nkeep this\n")
+        self.assertEqual(self.run_script().returncode, 0)
+        (self.home / "vault/notes/site.md").write_text("learned\n")
+        result = self.run_script()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.fake / "calls").read_text().count("repo create"), 1)
+        self.assertEqual((self.home / "vault/notes/site.md").read_text(), "learned\n")
+        text = (self.home / ".claude/CLAUDE.md").read_text()
+        self.assertIn("keep this", text)
+        self.assertEqual(text.count("## Your memory"), 1)
+
+    def test_a_new_vm_fetches_the_vault_from_github(self):
+        self.assertEqual(self.run_script().returncode, 0)
+        vault = self.home / "vault"
+        (vault / "notes/kept.md").write_text("from before\n")
+        subprocess.run("git add -A && git commit -qm note && git push -q", shell=True, cwd=vault, env=self.env, check=True)
+        subprocess.run(["rm", "-rf", str(vault)], check=True)
+        result = self.run_script()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((vault / "notes/kept.md").read_text(), "from before\n")
+
+    def test_never_pushes_to_a_repo_that_is_not_private(self):
+        self.assertEqual(self.run_script().returncode, 0)
+        (self.fake / "visibility").write_text("PUBLIC\n")
+        (self.home / "vault/notes/new.md").write_text("x\n")
+        result = self.run_script()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("not private", result.stderr)
+        tree = subprocess.run(["git", "--git-dir", str(self.fake / "remote.git"), "ls-tree", "-r", "--name-only", "main"],
+                              capture_output=True, text=True, check=True).stdout
+        self.assertNotIn("notes/new.md", tree)
+
+    def test_without_gh_sign_in_nothing_is_created(self):
+        (self.fake / "signed-out").touch()
+        result = self.run_script()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((self.home / "vault").exists())
+
+    def test_unsafe_vm_name_is_refused(self):
+        self.assertNotEqual(self.run_script("x; rm -rf ~").returncode, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

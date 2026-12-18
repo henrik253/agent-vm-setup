@@ -51,6 +51,7 @@ flowchart LR
 | Agent tools | MCP (Model Context Protocol) servers | One tool works for both agents, and every call is logged |
 | Browser tool | Chrome DevTools MCP + Google Chrome | Controls a real, signed-in Chrome |
 | Mail tool | `tools/agent-mail`: Python standard library, IMAP | Read-only; no extra packages in the VM |
+| Memory | `tools/agent-vault` + `~/vault`: an Obsidian vault in a private GitHub repo per VM | Each VM keeps what its agents learned; the shared database stays for coordination |
 | Database | MongoDB 9.0 (replica set) | Atomic writes for claims, and change streams for the live dashboard |
 | Scheduled jobs | systemd user timers + `claude -p` | Run without a person, and keep running after a reboot |
 | Remote control | `claude remote-control`, `codex remote-control` as systemd user services | Reach the agents from the browser or the phone; they come back after a restart |
