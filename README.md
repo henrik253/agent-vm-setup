@@ -66,6 +66,7 @@ What limits access:
 | `setup-agent-auth.sh` | VM | Installs the subscription credentials that the host sends |
 | `setup-host-db.sh` | host | The shared database. `--add-vm` gives a VM its login |
 | `setup-host-monitor.sh` | host | The agent monitor. `--add-vm` installs the collector in a VM |
+| `setup-host-firewall.sh` | host | Turns on the firewall: the VMs reach only DNS, DHCP and the database on the host, and no private network |
 
 Every script can be run again: it only fills in what is missing.
 
@@ -164,6 +165,22 @@ runs from this checkout, so do not move or delete it.
 | `MONITOR_RETENTION_DAYS` | `30` | How long the agents' steps are kept |
 | `MONITOR_VM_DOMAINS` | empty | Only if a VM's libvirt name differs from its VM name: `agent-vm1=ubuntu26.04` |
 | `INSTALL_TAILSCALE` | `0` | `1` installs Tailscale if it is missing |
+
+### 6. Firewall
+
+```bash
+cd ~/agent-vm-setup && ./setup-host-firewall.sh
+```
+
+Ubuntu's firewall (`ufw`) is off until this runs, and every port of the laptop is then
+open to the VMs. Afterwards the VMs reach DNS, DHCP and the database on the host and
+the internet, but nothing else on the laptop and no private address, so not your home
+network. Devices in your network reach the dashboard and SSH.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `LAN_ALLOW` | `22/tcp` | Other ports your network may reach, for example `"22/tcp 1978:1979/tcp 1978/udp"` |
+| `VM_LAN_ACCESS` | `0` | `1` lets the VMs reach private addresses again |
 
 ## Install: agent machine
 
