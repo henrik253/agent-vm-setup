@@ -34,18 +34,29 @@ MongoDB with logins turned on.
   `scripts/enroll-vm-monitor.sh` inside a real VM. The first run there is the test:
   install, add one VM, then `./setup-host-monitor.sh --check`. From inside a VM,
   `curl http://192.168.122.1:8080` must be refused.
-- **Hermes.** There is no adapter yet (`monitor/collector/agent_collector/adapters/`).
-  Known from the Hermes source, not from a real installation, so check the schema in a
-  VM first:
+- **Hermes.** Removed from the setup on 2026-12-17; Claude Code and Codex do its work,
+  and its browser is now Agent Chrome. The monitor still shows whether Hermes runs. If it
+  comes back, it needs an adapter (`monitor/collector/agent_collector/adapters/`). What
+  is known so far, mostly from the Hermes source, so check the schema in a VM first:
   - Sessions are in `~/.hermes/state.db` and `~/.hermes/profiles/<name>/state.db`:
     SQLite in WAL mode. Open it read-only (`file:...?mode=ro`) and retry when it is busy.
   - Table `messages` holds the steps (`role`, `content`, `tool_calls`, `tool_call_id`,
     `tool_name`, `timestamp` as seconds since 1970). Table `sessions` holds `id`,
     `model`, `title`, `cwd`, `parent_session_id`, `started_at`, `ended_at`.
-  - Hermes stores no token count per request, only running totals per session. The
+  - Every tool call is in `messages`: the assistant row's `tool_calls` holds the name and
+    the exact arguments, and a row with `tool_call_id` and `tool_name` holds the result.
+    So a write to the shared database through `agent-db` shows up with its full command.
+  - Hermes stores no token count per request, only running totals: per session in
+    `sessions` (`input_tokens`, `output_tokens`, `cache_read_tokens`,
+    `cache_write_tokens`, `reasoning_tokens`), and per session and model in
+    `session_model_usage` (the same, plus `api_call_count`, `billing_provider` and
+    `estimated_cost_usd`). Use the latter: with a fallback provider one session uses
+    several models. `messages.token_count` exists; whether it is filled is unknown. The
     adapter has to report the increase since its last look and keep the last totals in
     the collector's own state file. It cannot ask the database for them: a VM's login
     may add to `agents_monitor` and not read it.
+  - Checked against the Hermes v1.0.6 source (`persistence/sqlite/_schema_ddl.py`), not
+    yet against a `state.db` Hermes has written.
 - **Antigravity.** Left out on purpose. Its steps are readable
   (`~/.gemini/antigravity/brain/<conversation>/.system_generated/logs/transcript.jsonl`),
   but its token counts exist only in undocumented files and behind a private local API

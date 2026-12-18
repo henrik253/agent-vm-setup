@@ -1,7 +1,7 @@
 # agent-vm-setup
 
 Scripts that turn fresh **Ubuntu 26.04 Desktop** VMs into workstations for AI agents
-(Claude Code, Codex, Antigravity, Hermes). An **Ubuntu 26.04 laptop** hosts the VMs, the
+(Claude Code, Codex, Antigravity). An **Ubuntu 26.04 laptop** hosts the VMs, the
 database the agents share, and a dashboard that shows what they do.
 
 - [Architecture](#architecture)
@@ -21,10 +21,10 @@ flowchart TB
     monitor -- reads --> db
   end
   subgraph vm["Agent machine: one per VM, Ubuntu 26.04 Desktop"]
-    agents["Claude Code, Codex, Antigravity, Hermes"]
-    chrome["Hermes Chrome<br/>debugging port on 127.0.0.1:9222"]
+    agents["Claude Code, Codex, Antigravity"]
+    chrome["Agent Chrome<br/>debugging port on 127.0.0.1:9222"]
     collector["Collector<br/>reads the agents' session logs"]
-    agents -- drives --> chrome
+    agents -- "browser tool: chrome-devtools" --> chrome
   end
   you -- password --> monitor
   agents -- "agent-db: read and write" --> db
@@ -35,7 +35,7 @@ flowchart TB
 
 | Part | Where | What it is |
 |---|---|---|
-| Agents | VM | Claude Code, Codex CLI, Antigravity, Hermes. Also Chrome, Node.js (nvm), Python (uv), git, gh, ripgrep, fd, jq, tmux |
+| Agents | VM | Claude Code, Codex CLI, Antigravity. Also Chrome, Node.js (nvm), Python (uv), git, gh, ripgrep, fd, jq, tmux |
 | Shared database | host | One MongoDB 9.0. Every VM has its own login to the database `agents`. The agents keep a work log there and claim tasks, so no two do the same thing |
 | Agent monitor (optional) | host | A dashboard: sessions, every step live, conversations, token use, the VMs' screens, the work log |
 | Collector (optional) | VM | Reports the session logs of Claude Code and Codex to the database `agents_monitor` |
@@ -225,8 +225,7 @@ Go to [Connect a VM](#connect-a-vm), then come back for step 3.
 | Git | `git config --global user.name "Your Name"` and `git config --global user.email "you@example.com"` |
 | GitHub | Done if the credentials carried a `GH_TOKEN`. Otherwise `gh auth login`, then `gh auth setup-git` |
 | Antigravity | Open it from the app menu and sign in with Google |
-| Hermes | `hermes model`, choose **ChatGPT or Codex Subscription** |
-| Chrome | Start "Hermes Chrome" from the app menu and sign in to the sites Hermes should use |
+| Chrome | Start "Agent Chrome" from the app menu and sign in to the sites the agents should use. Leave it open: Claude Code and Codex control this window |
 | Tailscale | `sudo tailscale up --ssh` |
 
 Use dedicated accounts where you do not want the agents to act as you. Then **take the
@@ -236,8 +235,10 @@ post-setup snapshot.**
 
 - **Set up with an earlier version of this repo:** take a snapshot, then run
   `cd ~/agent-vm-setup && git pull && ./setup-agent-vm.sh` over SSH or from the GNOME
-  desktop, and reboot. The run removes the Docker, XFCE and xrdp that earlier versions
-  installed, and only those. Anything it puts off is listed under "Warnings".
+  desktop, and reboot. The run removes the Docker, XFCE, xrdp and Hermes Agent that
+  earlier versions installed, and only those. Hermes' data stays in `~/.hermes`, and
+  "Hermes Chrome" becomes "Agent Chrome" with its sign-ins. Close Hermes Chrome before
+  the run. Anything it puts off is listed under "Warnings".
 - **Only the database client:** `./setup-agent-vm.sh --db-client` installs `mongosh` and
   changes nothing else.
 - **A clone of another VM:** boot it, run
@@ -334,10 +335,17 @@ In a VM, in a terminal or over `ssh agent-vm1`:
 |---|---|
 | Claude Code | `claude` |
 | Codex | `codex` |
-| Hermes | `hermes`. For browsing, start "Hermes Chrome" from the app menu first |
 | Antigravity | From the app menu |
 
 Start them inside `tmux` when they should keep running after you disconnect.
+
+**The browser.** Claude Code and Codex have a browser tool, `chrome-devtools`
+([Chrome DevTools MCP](https://github.com/ChromeDevTools/chrome-devtools-mcp)). It
+controls "Agent Chrome": start that from the app menu, or with `agent-chrome`, before
+you give an agent work on websites. The agent then uses the sites you are signed in to
+there, as you. The tool reaches the browser only inside the VM, on `127.0.0.1:9222`. It
+sends Google no usage statistics and no visited addresses. Its version is pinned in
+`setup-agent-vm.sh` (`CHROME_MCP_VERSION`).
 
 ### Shared database
 
@@ -368,8 +376,8 @@ On the host, as admin:
 
 Open `http://<host address>:8080` from a device in your network, or
 `https://<host>.<tailnet>.ts.net` over Tailscale, and sign in with the dashboard's
-password. It shows Claude Code and Codex. For Hermes and Antigravity it only shows
-whether they run.
+password. It shows Claude Code and Codex. For Antigravity it only shows whether it
+runs.
 
 ### Check and update
 

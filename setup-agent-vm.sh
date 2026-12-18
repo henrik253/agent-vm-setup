@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # setup-agent-vm.sh — provision an Ubuntu 26.04 Desktop VM as an AI-agent workstation.
 # It uses the desktop the VM already has; no second desktop, remote-desktop server or
-# Docker is installed. Docker, XFCE and xrdp that an earlier version of this script
-# installed are removed.
+# Docker is installed. Docker, XFCE, xrdp and Hermes Agent that an earlier version of
+# this script installed are removed.
 #
 # Re-runnable: every step checks before acting, so running it again only fills gaps
 # and refreshes packages.
@@ -23,7 +23,8 @@
 #   INSTALL_TAILSCALE=0|1     install tailscale (you still run `sudo tailscale up` yourself)
 #   NEW_HOSTNAME=agent-vm1    optionally set the hostname during setup
 #   NVM_VERSION=v0.40.3       nvm release to install
-#   CDP_PORT=9222             Chrome remote-debugging port for Hermes (localhost only)
+#   CDP_PORT=9222             debugging port of Agent Chrome, the browser Claude Code and
+#                             Codex control (localhost only)
 #   MONGO_VERSION=9.0         release series of mongosh, the client for the shared
 #                             database on the host (see setup-host-db.sh)
 
@@ -35,7 +36,12 @@ NVM_VERSION="${NVM_VERSION:-v0.40.3}"
 CDP_PORT="${CDP_PORT:-9222}"
 MONGO_VERSION="${MONGO_VERSION:-9.0}"
 FALLBACK_CODENAME="noble"
-CHROME_PROFILE="$HOME/.hermes-chrome"
+CHROME_PROFILE="$HOME/.agent-chrome"
+OLD_CHROME_PROFILE="$HOME/.hermes-chrome"   # its name while Hermes used it
+# Chrome DevTools MCP: the browser tool of Claude Code and Codex. Pinned, so that an
+# update cannot change unnoticed what controls the signed-in browser. To update, set a
+# newer version here (npm view chrome-devtools-mcp version) and run the script again.
+CHROME_MCP_VERSION=1.17.0
 LOG="$HOME/setup-agent-vm.log"
 
 FALLBACKS=()   # third-party repos that had to use the noble suite
@@ -130,7 +136,6 @@ run_check() {
   ver "Claude Code"   claude --version
   ver "Codex CLI"     codex --version
   ver "Antigravity"   pkgver antigravity
-  ver "Hermes Agent"  hermes --version
   if command -v google-chrome-stable >/dev/null; then
     ver "Google Chrome" google-chrome-stable --version
   else
@@ -176,17 +181,27 @@ run_check() {
     printf "$fmt" "sudo" "${c_yellow}works without a password while bootstrap.sh runs. If it is not running: sudo rm /etc/sudoers.d/agent-vm-bootstrap${c_off}"
   fi
 
-  step "Hermes browser (CDP on 127.0.0.1:$CDP_PORT)"
+  step "Agent Chrome (CDP on 127.0.0.1:$CDP_PORT)"
   local listen; listen=$(ss -Hltn "sport = :$CDP_PORT" | awk '{print $4}' | sort -u)
   if [[ -z $listen ]]; then
-    printf "$fmt" "Chrome CDP" "not running (start 'Hermes Chrome' from the app menu or run hermes-chrome)"
+    printf "$fmt" "Chrome CDP" "not running (start 'Agent Chrome' from the app menu or run agent-chrome)"
   elif grep -qvE '^(127\.0\.0\.1|\[::1\]):' <<<"$listen"; then
     printf "$fmt" "Chrome CDP" "${c_red}EXPOSED on $listen — stop it!${c_off}"
   else
     printf "$fmt" "Chrome CDP" "${c_green}listening on $(echo $listen) (localhost only)${c_off}"
     curl -fs "http://127.0.0.1:$CDP_PORT/json/version" | jq -r '"  " + .Browser' 2>/dev/null || true
   fi
-  printf "$fmt" "Hermes CDP config" "$(grep -h '^BROWSER_CDP_URL=' "$HOME/.hermes/.env" 2>/dev/null || echo "${c_red}missing${c_off}")"
+  local tool="$HOME/.local/bin/agent-browser-mcp"
+  if jq -e --arg t "$tool" '.mcpServers["chrome-devtools"].command == $t' "$HOME/.claude.json" >/dev/null 2>&1; then
+    printf "$fmt" "Claude Code tool" "${c_green}chrome-devtools $(sed -n 's/.*chrome-devtools-mcp@\([0-9.]*\).*/\1/p' "$tool" 2>/dev/null)${c_off}"
+  else
+    printf "$fmt" "Claude Code tool" "${c_red}NOT FOUND (chrome-devtools; run this script again)${c_off}"
+  fi
+  if grep -qs '^\[mcp_servers\.chrome-devtools\]' "$HOME/.codex/config.toml"; then
+    printf "$fmt" "Codex tool" "${c_green}chrome-devtools${c_off}"
+  else
+    printf "$fmt" "Codex tool" "${c_red}NOT FOUND (chrome-devtools; run this script again)${c_off}"
+  fi
   if sudo ufw status | grep -q "$CDP_PORT.*DENY"; then printf "$fmt" "ufw $CDP_PORT" "explicitly denied"; fi
 
   step "Shared database (MongoDB on the host)"
@@ -245,7 +260,7 @@ reset_identity() {
 Done. Reboot now (sudo reboot) so DHCP, journald and D-Bus pick up the new identity.
 From your client, remove the old host key:  ssh-keygen -R <old-ip-or-hostname>
 If you cloned AFTER signing in to tools, both VMs now share those sessions/tokens
-(~/.claude*, ~/.codex, ~/.hermes, ~/.config/gh, $CHROME_PROFILE, keyring).
+(~/.claude*, ~/.codex, ~/.config/gh, $CHROME_PROFILE, keyring).
 Sign out and back in on this VM, or wipe those dirs, so each VM has its own credentials.
 If the original used the shared database, give this VM its own login from the host:
   ./setup-host-db.sh --add-vm $new
@@ -534,32 +549,57 @@ setup_codex() {
   npm i -g @openai/codex   # global into the nvm node, no sudo
 }
 
-setup_hermes() {
-  step "Hermes Agent"
-  load_user_path
-  if command -v hermes >/dev/null; then
-    hermes update || warn "hermes update failed"
-  else
-    # --skip-setup: don't run the interactive provider/login wizard (you do that later)
-    curl -fsSL https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.sh \
-      | bash -s -- --skip-setup
+# Earlier versions of this script installed Hermes Agent and a Chrome for it. Hermes is
+# no longer part of the setup; its Chrome stays as Agent Chrome, now for Claude Code and
+# Codex. The marker is the old browser launcher, which only this script wrote. It is
+# deleted last, so an interrupted removal is picked up by the next run.
+remove_old_hermes() {
+  local marker="$HOME/.local/bin/hermes-chrome"
+  [[ -e $marker ]] || return 0
+  step "Removing Hermes Agent (installed by an earlier version of this script)"
+
+  # The browser profile keeps its sign-ins under its new name. Moving it under a
+  # running Chrome would break that Chrome, so that waits for the next run.
+  if [[ -d $OLD_CHROME_PROFILE && ! -e $CHROME_PROFILE ]]; then
+    if pgrep -u "$USER" -f -- "--user-data-dir=$OLD_CHROME_PROFILE" >/dev/null; then
+      warn "Hermes Chrome is still open, so its profile was not renamed yet. Close it, then run this script again."
+      return 0
+    fi
+    mv "$OLD_CHROME_PROFILE" "$CHROME_PROFILE"
+    echo "The browser profile is now $CHROME_PROFILE, with its sign-ins."
+  elif [[ -d $OLD_CHROME_PROFILE ]]; then
+    warn "$OLD_CHROME_PROFILE was kept: $CHROME_PROFILE exists too. Agent Chrome uses the latter. Delete the old one when you no longer need its sign-ins."
   fi
+
+  # Hermes' own uninstaller: its program, launcher and gateway service. It keeps
+  # Hermes' data in ~/.hermes (sessions, memories, settings).
+  local hermes="$HOME/.hermes/hermes-agent/.hermes/bin/hermes"
+  if [[ -d $HOME/.hermes/hermes-agent ]]; then
+    if [[ ! -x $hermes ]] || ! "$hermes" uninstall --yes </dev/null; then
+      warn "Hermes Agent could not be removed (see the output above). Run 'hermes uninstall', then this script again."
+      return 0
+    fi
+    warn "Hermes' data was kept in ~/.hermes (sessions, memories, its own logins). To delete it: rm -rf ~/.hermes"
+  fi
+
+  rm -f "$HOME/.local/share/applications/hermes-chrome.desktop" "$HOME/.config/autostart/hermes-chrome.desktop"
+  rm -f "$marker"
 }
 
-setup_hermes_chrome() {
-  step "Dedicated Chrome profile for Hermes (CDP on 127.0.0.1:$CDP_PORT)"
+setup_agent_chrome() {
+  step "Agent Chrome: the browser Claude Code and Codex control (CDP on 127.0.0.1:$CDP_PORT)"
   local bin; bin=$(chrome_bin)
-  [[ -n $bin ]] || { warn "no Chrome/Chromium found, skipping Hermes browser setup"; return; }
+  [[ -n $bin ]] || { warn "no Chrome/Chromium found, skipping Agent Chrome"; return; }
   mkdir -p "$CHROME_PROFILE" "$HOME/.local/bin" "$HOME/.local/share/applications"
   chmod 700 "$CHROME_PROFILE"
 
-  cat >"$HOME/.local/bin/hermes-chrome" <<EOF
+  cat >"$HOME/.local/bin/agent-chrome" <<EOF
 #!/usr/bin/env bash
-# Chrome for Hermes: separate profile, CDP on localhost only.
+# Chrome for the agents: separate profile, CDP on localhost only.
 # Chrome binds the debug port to 127.0.0.1 by default; we never pass
 # --remote-debugging-address, and ufw denies $CDP_PORT as a second layer.
 if curl -fs http://127.0.0.1:$CDP_PORT/json/version >/dev/null 2>&1; then
-  echo "Hermes Chrome already running on 127.0.0.1:$CDP_PORT"; exit 0
+  echo "Agent Chrome already running on 127.0.0.1:$CDP_PORT"; exit 0
 fi
 exec "$bin" \\
   --user-data-dir="$CHROME_PROFILE" \\
@@ -568,28 +608,50 @@ exec "$bin" \\
   --no-first-run --no-default-browser-check \\
   "\$@"
 EOF
-  chmod +x "$HOME/.local/bin/hermes-chrome"
+  chmod +x "$HOME/.local/bin/agent-chrome"
 
+  # Started on demand from the app menu, so an idle Chrome doesn't hold RAM after login.
   local desktop="[Desktop Entry]
 Type=Application
-Name=Hermes Chrome
-Comment=Chrome profile for Hermes Agent (CDP 127.0.0.1:$CDP_PORT)
-Exec=$HOME/.local/bin/hermes-chrome
+Name=Agent Chrome
+Comment=Chrome profile that Claude Code and Codex control (CDP 127.0.0.1:$CDP_PORT)
+Exec=$HOME/.local/bin/agent-chrome
 Icon=$( [[ $bin == *google-chrome* ]] && echo google-chrome || echo chromium )
 Terminal=false
 Categories=Network;WebBrowser;"
-  echo "$desktop" >"$HOME/.local/share/applications/hermes-chrome.desktop"
-  # Started on demand from the app menu. Remove the autostart entry that earlier
-  # versions of this script created, so an idle Chrome doesn't hold RAM after login.
-  rm -f "$HOME/.config/autostart/hermes-chrome.desktop"
+  echo "$desktop" >"$HOME/.local/share/applications/agent-chrome.desktop"
+}
 
-  # Point Hermes' browser tools at that Chrome
-  mkdir -p "$HOME/.hermes"
-  touch "$HOME/.hermes/.env"; chmod 600 "$HOME/.hermes/.env"
-  sed -i '/^BROWSER_CDP_URL=/d' "$HOME/.hermes/.env"
-  echo "BROWSER_CDP_URL=http://127.0.0.1:$CDP_PORT" >>"$HOME/.hermes/.env"
+# Chrome DevTools MCP, attached to Agent Chrome, as a tool of Claude Code and Codex. Both
+# start it through one launcher, so the version and the port are set in one place.
+setup_browser_tool() {
+  step "Browser tool for Claude Code and Codex (Chrome DevTools MCP $CHROME_MCP_VERSION)"
   load_user_path
-  hermes config set browser.cdp_url "http://127.0.0.1:$CDP_PORT" >/dev/null 2>&1 || true
+  local tool="$HOME/.local/bin/agent-browser-mcp"
+  cat >"$tool" <<EOF
+#!/usr/bin/env bash
+# Chrome DevTools MCP $CHROME_MCP_VERSION for Claude Code and Codex, attached to Agent Chrome on
+# 127.0.0.1:$CDP_PORT. Written by setup-agent-vm.sh, which pins the version.
+# It sends Google no usage statistics and no visited addresses (CrUX lookups).
+# MCP speaks over stdout, so nothing else may print there.
+export NVM_DIR="\$HOME/.nvm"
+. "\$NVM_DIR/nvm.sh" >/dev/null 2>&1
+export CHROME_DEVTOOLS_MCP_NO_USAGE_STATISTICS=1
+exec npx -y chrome-devtools-mcp@$CHROME_MCP_VERSION --browserUrl http://127.0.0.1:$CDP_PORT \\
+  --no-usage-statistics --no-performance-crux "\$@"
+EOF
+  chmod +x "$tool"
+  # Download it now, so the agents' first use does not wait for it.
+  npx -y "chrome-devtools-mcp@$CHROME_MCP_VERSION" --version >/dev/null \
+    || warn "Chrome DevTools MCP $CHROME_MCP_VERSION could not be downloaded; the agents fetch it on first use"
+
+  # Registered again on every run, so a changed launcher takes effect.
+  claude mcp remove --scope user chrome-devtools >/dev/null 2>&1 || true
+  claude mcp add --scope user chrome-devtools -- "$tool" >/dev/null \
+    || warn "Claude Code: the browser tool could not be added (claude mcp add --scope user chrome-devtools -- $tool)"
+  codex mcp remove chrome-devtools >/dev/null 2>&1 || true
+  codex mcp add chrome-devtools -- "$tool" >/dev/null \
+    || warn "Codex: the browser tool could not be added (codex mcp add chrome-devtools -- $tool)"
 }
 
 setup_firewall() {
@@ -624,12 +686,10 @@ ${c_bold}Sign-ins left for you (none were done by this script):${c_off}
                 './setup-agent-auth.sh /path/to/.env' (see README for preparation/download).
                 Or sign in manually: 'claude auth login' and 'codex login --device-auth'.
   gh            put GH_TOKEN in that .env, or run 'gh auth login' and then 'gh auth setup-git'
-  Hermes        'hermes model' -> "ChatGPT or Codex Subscription". It can import the Codex
-                login installed above; otherwise it shows a device code. ('hermes setup' is
-                the full wizard for other providers.) Then in 'hermes': /browser status
   Antigravity   open it from the app menu -> sign in with your Google account
-  Chrome        start 'Hermes Chrome' from the app menu when Hermes should browse (profile
-                $CHROME_PROFILE) and sign in to the sites the agent should use.
+  Chrome        start 'Agent Chrome' from the app menu (profile $CHROME_PROFILE) and
+                sign in to the sites the agents should use. Claude Code and Codex control
+                it through their browser tool 'chrome-devtools' while it is open.
                 Keep it a dedicated agent account, not your personal one.
   Tailscale     $( [[ $INSTALL_TAILSCALE == 1 ]] && echo "'sudo tailscale up' and open the printed URL" || echo "(not installed; re-run with INSTALL_TAILSCALE=1)" )
   Shared DB     on the HOST, './setup-host-db.sh --add-vm $(hostname)' gives this VM its login
@@ -667,6 +727,7 @@ main() {
   set_hostname
   remove_old_docker
   remove_old_desktop
+  remove_old_hermes
   base_packages
   setup_swap
   setup_unattended_upgrades
@@ -679,8 +740,8 @@ main() {
   setup_uv
   setup_claude
   setup_codex
-  setup_hermes
-  setup_hermes_chrome
+  setup_agent_chrome
+  setup_browser_tool
   setup_firewall
   run_check
   final_notes

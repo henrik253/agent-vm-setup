@@ -63,7 +63,7 @@ did, so that work is neither repeated nor lost. This VM is \`$vm\`.
 - Before you start work that another agent may have touched, read the latest entries:
   \`agent-db --eval 'db.worklog.find().sort({ts: -1}).limit(20)'\`
 - When you finish a piece of work, add one entry. \`agent\` is your own name
-  (claude-code, codex, antigravity or hermes):
+  (claude-code, codex or antigravity):
   \`agent-db --eval 'db.worklog.insertOne({ts: new Date(), vm: "$vm", agent: "YOUR NAME", project: "REPO OR TOPIC", summary: "WHAT YOU DID"})'\`
 - Keep other shared data in a collection of its own, one document per item, and put
   \`ts\`, \`vm\` and \`agent\` on every document.
@@ -104,16 +104,8 @@ put_block "$HOME/.claude/CLAUDE.md"    # Claude Code: user instructions
 put_block "$HOME/.codex/AGENTS.md"     # Codex: global instructions
 put_block "$HOME/.gemini/AGENTS.md"    # Antigravity: global rules
 
-# Hermes has no global instruction file, only its persona (SOUL.md). A skill is its
-# documented place for standing know-how: the description is always in its prompt.
-mkdir -p "$HOME/.hermes/skills/shared-database"
-cat >"$HOME/.hermes/skills/shared-database/SKILL.md" <<EOF
----
-name: shared-database
-description: MongoDB shared by all agents on all agent VMs. Load it before starting work another agent may have touched, and after finishing work, to read and record what has been done.
-version: 1.0.0
----
-$body
-EOF
+# Earlier versions also gave Hermes this text as a skill. Hermes is no longer part of
+# the setup; remove the skill this script wrote, and only that.
+rm -rf "$HOME/.hermes/skills/shared-database"
 
-echo "Told Claude Code, Codex, Antigravity and Hermes about the shared database."
+echo "Told Claude Code, Codex and Antigravity about the shared database."

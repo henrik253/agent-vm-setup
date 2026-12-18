@@ -43,7 +43,7 @@ failure is repaired in the script and committed, not worked around by hand.
 3. **When a step fails, repair it** as described below, then run the setup command
    again from the top. It skips or refreshes what is already done.
 4. **Leave the person's and the host's parts alone.** Do not sign in to Codex,
-   Antigravity, Hermes, Chrome, Tailscale or GitHub, and do not install credentials or
+   Antigravity, Chrome, Tailscale or GitHub, and do not install credentials or
    the database login: the host sends those later. Do not touch
    `/etc/sudoers.d/agent-vm-bootstrap`; `bootstrap.sh` removes it.
 5. **Report**, briefly: what the check shows, what failed and how you repaired it, the

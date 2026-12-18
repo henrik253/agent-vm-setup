@@ -49,7 +49,8 @@ class EnrollVmTests(unittest.TestCase):
         self.agent_files = [
             self.home / ".claude/CLAUDE.md", self.home / ".codex/AGENTS.md", self.home / ".gemini/AGENTS.md",
         ]
-        self.skill = self.home / ".hermes/skills/shared-database/SKILL.md"
+        # Written by earlier versions for Hermes, which is no longer part of the setup.
+        self.old_skill = self.home / ".hermes/skills/shared-database/SKILL.md"
 
     def enroll(self, name="agent-vm1", **extra_env):
         # Fed on stdin to `bash -s`, exactly as setup-host-db.sh does over SSH.
@@ -77,10 +78,17 @@ class EnrollVmTests(unittest.TestCase):
             self.assertIn("This VM is `agent-vm1`", text)
             self.assertIn('vm: "agent-vm1"', text)
             self.assertTrue(text.rstrip().endswith(END))
-        skill = self.skill.read_text()
-        self.assertTrue(skill.startswith("---\nname: shared-database\n"))
-        self.assertIn("agent-db --eval", skill)
-        self.assertNotIn(PASSWORD, result.stdout + result.stderr + "".join(p.read_text() for p in self.agent_files) + skill)
+        self.assertFalse(self.old_skill.exists())
+        self.assertNotIn(PASSWORD, result.stdout + result.stderr + "".join(p.read_text() for p in self.agent_files))
+
+    def test_removes_the_hermes_skill_of_earlier_versions_and_only_that(self):
+        self.old_skill.parent.mkdir(parents=True)
+        self.old_skill.write_text("---\nname: shared-database\n---\nold\n")
+        soul = self.home / ".hermes/SOUL.md"
+        soul.write_text("Hermes' own file.\n")
+        self.assertEqual(self.enroll().returncode, 0)
+        self.assertFalse(self.old_skill.parent.exists())
+        self.assertEqual(soul.read_text(), "Hermes' own file.\n")
 
     def test_rerun_replaces_the_block_and_keeps_everything_else(self):
         claude = self.agent_files[0]
@@ -111,7 +119,7 @@ class EnrollVmTests(unittest.TestCase):
         self.assertIn("could not write to the shared database", result.stderr)
         self.assertNotIn("OUTPUT-THAT-MUST-NOT-BE-LOGGED", result.stdout + result.stderr)
         self.assertNotIn(PASSWORD, result.stdout + result.stderr)
-        self.assertFalse(any(path.exists() for path in [*self.agent_files, self.skill]))
+        self.assertFalse(any(path.exists() for path in self.agent_files))
 
     def test_missing_login_is_reported_without_calling_mongosh(self):
         self.db_env.unlink()
