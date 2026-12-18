@@ -50,6 +50,9 @@ REPO_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]-}")" && pwd)
 TOOLS_REGISTRY="$REPO_DIR/tools/registry.json"
 JOBS_REGISTRY="$REPO_DIR/jobs/registry.json"
 JOBS_CONF="$HOME/.config/agent-jobs"
+# Where the remote-control sessions of Claude Code and Codex start. Not $HOME: Claude
+# Code's remote control does not accept the home folder as a trusted workspace.
+WORKSPACE="$HOME/workspace"
 
 FALLBACKS=()   # third-party repos that had to use the noble suite
 WARNINGS=()
@@ -243,6 +246,21 @@ run_check() {
       printf "$fmt" "$name" "${c_green}scheduled, next run $(systemctl --user show "agent-job-$name.timer" -p NextElapseUSecRealtime --value 2>/dev/null)${c_off}"
     else
       printf "$fmt" "$name" "${c_red}timer not active (systemctl --user status agent-job-$name.timer)${c_off}"
+    fi
+  done
+
+  step "Remote control (connect from claude.ai/code, the Claude app, the Codex app)"
+  local unit state
+  for unit in claude codex; do
+    state=$(systemctl --user is-active "agent-remote-$unit" 2>/dev/null || true)
+    if [[ $state == active ]]; then
+      printf "$fmt" "$unit" "${c_green}running, starts with the VM${c_off}"
+    elif [[ $unit == claude ]] && ! claude_full_login; then
+      printf "$fmt" "$unit" "waits for a full sign-in (claude auth login, then this script again)"
+    elif [[ $unit == claude ]] && ! claude_remote_allowed; then
+      printf "$fmt" "$unit" "waits for your yes (claude remote-control in ~/workspace, answer y)"
+    else
+      printf "$fmt" "$unit" "${c_red}${state:-not installed} (journalctl --user -u agent-remote-$unit)${c_off}"
     fi
   done
 
@@ -855,6 +873,86 @@ EOF
   fi
 }
 
+# claude_full_login: whether Claude Code has its own sign-in (`claude auth login`), not
+# only the long-lived token from setup-agent-auth.sh, which remote control refuses.
+claude_full_login() {
+  jq -e '.claudeAiOauth.refreshToken | strings | length > 0' "$HOME/.claude/.credentials.json" >/dev/null 2>&1 \
+    && ! jq -e '.env.CLAUDE_CODE_OAUTH_TOKEN' "$HOME/.claude/settings.json" >/dev/null 2>&1
+}
+
+# Claude Code asks once, at a terminal, whether remote control may be turned on.
+claude_remote_allowed() {
+  jq -e '.remoteDialogSeen == true' "$HOME/.claude.json" >/dev/null 2>&1
+}
+
+# Remote control: Claude Code and Codex wait in the background from boot on, as systemd
+# user services, and survive crashes and restarts. You connect from claude.ai/code or the
+# Claude app, and from the Codex app; the sessions run here, in $WORKSPACE.
+setup_remote_control() {
+  step "Remote control for Claude Code and Codex (background services)"
+  load_user_path
+  local units="$HOME/.config/systemd/user"
+  install -d -m 0755 "$units" "$WORKSPACE"
+  # Claude Code asks once whether it may work in a folder. The service has no terminal
+  # to ask on, so the workspace is marked as trusted here.
+  if [[ -f $HOME/.claude.json ]]; then
+    local tmp; tmp=$(mktemp "$HOME/.claude.json.XXXXXX")
+    jq --arg w "$WORKSPACE" '.projects[$w] = ((.projects[$w] // {}) + {hasTrustDialogAccepted: true})' \
+      "$HOME/.claude.json" >"$tmp" && chmod 600 "$tmp" && mv "$tmp" "$HOME/.claude.json"
+  fi
+
+  cat >"$units/agent-remote-claude.service" <<EOF
+[Unit]
+Description=Claude Code remote control (claude.ai/code and the Claude app)
+After=network-online.target
+
+[Service]
+WorkingDirectory=%h/workspace
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=%h/.local/bin/claude remote-control --capacity 4
+Restart=always
+RestartSec=30
+UMask=0077
+
+[Install]
+WantedBy=default.target
+EOF
+  # Codex refuses to start its server while new files would be readable by others: UMask.
+  cat >"$units/agent-remote-codex.service" <<EOF
+[Unit]
+Description=Codex remote control (the Codex app)
+After=network-online.target
+
+[Service]
+WorkingDirectory=%h/workspace
+ExecStart=/bin/bash -c '. "\$HOME/.nvm/nvm.sh" >/dev/null 2>&1; exec codex remote-control --no-daemon'
+Restart=always
+RestartSec=30
+UMask=0077
+
+[Install]
+WantedBy=default.target
+EOF
+  systemctl --user daemon-reload
+  systemctl --user enable --now agent-remote-codex.service >/dev/null
+  systemctl --user restart agent-remote-codex.service
+  if claude_full_login && claude_remote_allowed; then
+    systemctl --user enable --now agent-remote-claude.service >/dev/null
+    systemctl --user restart agent-remote-claude.service
+  else
+    systemctl --user disable --now agent-remote-claude.service >/dev/null 2>&1 || true
+    if ! claude_full_login; then
+      warn "Claude Code's remote control waits for a full sign-in: run 'claude auth login' in this VM, then setup-agent-auth.sh with the credentials again, then this script."
+    else
+      warn "Claude Code's remote control waits for your yes: in a terminal in this VM, run 'cd ~/workspace && claude remote-control', answer y, stop it with Ctrl-C, then run this script again."
+    fi
+  fi
+  # A user's services run without anyone logged in only while the user lingers.
+  if [[ $(loginctl show-user "$USER" --property=Linger --value 2>/dev/null) != yes ]]; then
+    sudo loginctl enable-linger "$USER"
+  fi
+}
+
 setup_firewall() {
   step "ufw firewall"
   sudo ufw default deny incoming
@@ -948,6 +1046,7 @@ main() {
   setup_browser_tool
   setup_mail_tool
   setup_jobs
+  setup_remote_control
   setup_firewall
   run_check
   final_notes

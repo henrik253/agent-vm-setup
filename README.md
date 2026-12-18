@@ -351,7 +351,19 @@ In a VM, in a terminal or over `ssh agent-vm1`:
 | Codex | `codex` |
 | Antigravity | From the app menu |
 
-Start them inside `tmux` when they should keep running after you disconnect.
+**From anywhere: remote control.** Claude Code and Codex also wait in the background
+from the VM's start on, as services that come back after a crash or a restart. Open
+claude.ai/code or the Code tab of the Claude app, or the Codex app, and pick the VM
+(`agent-vm1-…`). The sessions run in the VM, in `~/workspace`. Claude Code needs two
+things once per VM for this:
+
+1. Its own sign-in: `claude auth login` in the VM (bootstrap.sh does this). The
+   credential step then leaves the long-lived token out, since it would win over it.
+2. Your yes, at a terminal in the VM: `cd ~/workspace && claude remote-control`,
+   answer `y`, stop it with Ctrl-C, and run `./setup-agent-vm.sh` again.
+
+`./setup-agent-vm.sh --check` shows both services under "Remote control". Lock your
+phone: whoever holds it controls the agents.
 
 **The browser.** Claude Code and Codex have a browser tool, `chrome-devtools`
 ([Chrome DevTools MCP](https://github.com/ChromeDevTools/chrome-devtools-mcp)). It

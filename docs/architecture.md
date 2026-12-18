@@ -38,6 +38,7 @@ flowchart LR
   monitor -- reads --> repo
   monitor -. "virsh screenshot" .-> vm
   you -- password --> monitor
+  you -- "remote control: claude.ai/code, Claude app, Codex app" --> agents
 ```
 
 ## Technologies
@@ -52,6 +53,7 @@ flowchart LR
 | Mail tool | `tools/agent-mail`: Python standard library, IMAP | Read-only; no extra packages in the VM |
 | Database | MongoDB 9.0 (replica set) | Atomic writes for claims, and change streams for the live dashboard |
 | Scheduled jobs | systemd user timers + `claude -p` | Run without a person, and keep running after a reboot |
+| Remote control | `claude remote-control`, `codex remote-control` as systemd user services | Reach the agents from the browser or the phone; they come back after a restart |
 | Collector | Python, systemd user service | Turns the agents' log files into database records |
 | Dashboard | FastAPI (Python) + React, TypeScript, Vite | One server for the API, the live stream (SSE) and the page |
 | Setup | Bash scripts, tested with Python `unittest` | Re-runnable: a second run only fills gaps |

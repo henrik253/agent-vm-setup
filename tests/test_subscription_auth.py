@@ -52,6 +52,17 @@ class SubscriptionAuthTests(unittest.TestCase):
                 self.assertEqual(path.stat().st_mode & 0o777, 0o600)
         self.assertEqual(self.env_file.stat().st_mode & 0o777, 0o600)
 
+    def test_a_full_claude_sign_in_is_not_overridden_by_the_token(self):
+        # Remote control needs the full sign-in; the long-lived token would win over it.
+        self.claude_dir.mkdir(mode=0o700)
+        (self.claude_dir / ".credentials.json").write_text(json.dumps({"claudeAiOauth": {"refreshToken": "r"}}))
+        (self.claude_dir / "settings.json").write_text(json.dumps({"env": {"CLAUDE_CODE_OAUTH_TOKEN": "old", "OTHER": "kept"}}))
+        self.install()
+        settings = json.loads((self.claude_dir / "settings.json").read_text())
+        self.assertEqual(settings["env"], {"OTHER": "kept"})
+        self.assertEqual(settings["forceLoginMethod"], "claudeai")
+        self.assertEqual(json.loads((self.codex_dir / "auth.json").read_text()), self.auth)
+
     def test_preserves_unrelated_json_and_toml_settings(self):
         self.claude_dir.mkdir()
         self.codex_dir.mkdir()

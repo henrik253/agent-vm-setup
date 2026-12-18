@@ -152,6 +152,19 @@ def codex_config(text):
     return prefix + text
 
 
+def has_full_login(claude_dir):
+    """Whether Claude Code has its own sign-in (`claude auth login`) in claude_dir.
+
+    Remote control needs it; the long-lived token from `claude setup-token` is limited to
+    model requests. Where it exists, the token must not be set as well: it would win.
+    """
+    try:
+        oauth = json.loads((claude_dir / ".credentials.json").read_text()).get("claudeAiOauth") or {}
+    except (OSError, ValueError, AttributeError):
+        return False
+    return isinstance(oauth.get("refreshToken"), str) and bool(oauth["refreshToken"])
+
+
 def install_credentials(env_file, claude_dir, codex_dir, replace_codex, mail_dir=None):
     token, auth, gh_token, mail = read_env(env_file)
     if gh_token and not shutil.which("gh"):
@@ -176,7 +189,11 @@ def install_credentials(env_file, claude_dir, codex_dir, replace_codex, mail_dir
         raise SetupError("Remove API/cloud credentials from Claude user settings first.")
     if settings.get("forceLoginMethod", "claudeai") != "claudeai":
         raise SetupError("Remove the conflicting forceLoginMethod from Claude user settings first.")
-    env["CLAUDE_CODE_OAUTH_TOKEN"] = token
+    full_login = has_full_login(claude_dir)
+    if full_login:
+        env.pop("CLAUDE_CODE_OAUTH_TOKEN", None)
+    else:
+        env["CLAUDE_CODE_OAUTH_TOKEN"] = token
     settings["forceLoginMethod"] = "claudeai"
     config = codex_config(config_path.read_text() if config_path.exists() else "")
     preserve_codex = auth_path.exists() and not replace_codex
@@ -194,6 +211,8 @@ def install_credentials(env_file, claude_dir, codex_dir, replace_codex, mail_dir
     else:
         private_write(auth_path, json.dumps(auth, indent=2) + "\n")
     print("Installed subscription credentials with private file permissions.")
+    if full_login:
+        print("Claude Code keeps its own sign-in (remote control needs it); the long-lived token was not set.")
     if mail:
         install_mail(mail, mail_dir)
     return gh_token
