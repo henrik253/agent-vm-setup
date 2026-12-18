@@ -5,11 +5,13 @@ import { api, whenSignedOut } from "./api";
 import { StatusMark } from "./components/Status";
 import { useLiveConnection, type LiveState } from "./live";
 import { Feed } from "./pages/Feed";
+import { Jobs } from "./pages/Jobs";
 import { Login } from "./pages/Login";
 import { Overview } from "./pages/Overview";
 import { Screens } from "./pages/Screens";
 import { SessionPage } from "./pages/SessionPage";
 import { Sessions } from "./pages/Sessions";
+import { Tools } from "./pages/Tools";
 import { UsagePage } from "./pages/UsagePage";
 import { Claims, Worklog } from "./pages/Worklog";
 import { applyTheme, nextTheme, storedTheme, THEME_NAMES } from "./theme";
@@ -20,6 +22,8 @@ const PAGES = [
   { to: "/sessions", label: "Sessions" },
   { to: "/usage", label: "Usage" },
   { to: "/screens", label: "Screens" },
+  { to: "/tools", label: "Tools" },
+  { to: "/jobs", label: "Jobs" },
   { to: "/worklog", label: "Worklog" },
 ];
 
@@ -88,6 +92,8 @@ function Shell() {
           <Route path="/usage" element={<UsagePage />} />
           <Route path="/screens" element={<Screens />} />
           <Route path="/screens/:vm" element={<Screens />} />
+          <Route path="/tools" element={<Tools />} />
+          <Route path="/jobs" element={<Jobs />} />
           <Route path="/worklog" element={<Worklog />} />
           <Route path="/worklog/claims" element={<Claims />} />
           <Route

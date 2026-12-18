@@ -426,7 +426,7 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(status_code, 403)
 
     def test_the_api_asks_for_the_login(self):
-        for path in ("/api/overview", "/api/sessions", "/api/events", "/api/usage", "/api/worklog", "/api/claims",
+        for path in ("/api/overview", "/api/sessions", "/api/events", "/api/usage", "/api/worklog", "/api/claims", "/api/tools", "/api/jobs",
                      "/api/stream", "/api/vms/agent-vm1/screen.jpg", "/api/anything"):
             status_code, _, body = self.call("GET", path)
             self.assertEqual((status_code, json.loads(body)), (401, {"error": "login required"}), path)

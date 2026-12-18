@@ -12,6 +12,9 @@ database the agents share, and a dashboard that shows what they do.
 
 ## Architecture
 
+A one-page overview, with the technologies and where the dashboard's data comes from:
+[docs/architecture.md](docs/architecture.md).
+
 ```mermaid
 flowchart TB
   you["You: browser in your network or over Tailscale"]
@@ -25,7 +28,11 @@ flowchart TB
     chrome["Agent Chrome<br/>debugging port on 127.0.0.1:9222"]
     collector["Collector<br/>reads the agents' session logs"]
     agents -- "browser tool: chrome-devtools" --> chrome
+    jobs["Scheduled jobs<br/>systemd timers"]
+    jobs -- "claude -p" --> agents
   end
+  gmail[("Agents' mailbox")]
+  jobs -- "mail tool: agent-mail, read-only" --> gmail
   you -- password --> monitor
   agents -- "agent-db: read and write" --> db
   collector -- "add only" --> db
@@ -39,6 +46,7 @@ flowchart TB
 | Shared database | host | One MongoDB 9.0. Every VM has its own login to the database `agents`. The agents keep a work log there and claim tasks, so no two do the same thing |
 | Agent monitor (optional) | host | A dashboard: sessions, every step live, conversations, token use, the VMs' screens, the work log |
 | Collector (optional) | VM | Reports the session logs of Claude Code and Codex to the database `agents_monitor` |
+| Tools and jobs | VM | The agents' extra tools (`tools/registry.json`) and their scheduled runs (`jobs/registry.json`). The monitor lists both |
 
 What limits access:
 
@@ -272,6 +280,12 @@ CODEX_HOME="$HOME/.codex-agent-vm1" codex -c 'cli_auth_credentials_store="file"'
 For `gh`, create a classic token at <https://github.com/settings/tokens> with the scopes
 `repo`, `read:org` and `gist`.
 
+For the mail tool, sign in to the agents' Google account, turn on 2-Step Verification,
+and create an app password (Google Account → Security → App passwords). The VMs sign in
+with it alone, so nobody has to confirm a login later. After the file is built, add two
+lines to it: `AGENT_MAIL_ADDRESS=` the address, and `AGENT_MAIL_APP_PASSWORD=` the app
+password, with or without Google's spaces.
+
 Build the transfer file. It asks for the tokens with hidden input:
 
 ```bash
@@ -347,6 +361,28 @@ there, as you. The tool reaches the browser only inside the VM, on `127.0.0.1:92
 sends Google no usage statistics and no visited addresses. Its version is pinned in
 `setup-agent-vm.sh` (`CHROME_MCP_VERSION`).
 
+**The mailbox.** The tool `agent-mail` reads the agents' mailbox: `list_messages`
+(Gmail search, for example `newer_than:2d`) and `read_message`. It cannot send, delete
+or mark mail. Only the scheduled job `inbox-check` gets it, in one VM, so exactly one
+reader handles the mail. No Claude Code or Codex session has it: they find what the job
+recorded in the shared database (`mail`, `job_applications`). It works once the
+credentials carried the mail account.
+
+**Tools and jobs.** Every extra tool is listed in `tools/registry.json`, and
+`setup-agent-vm.sh` installs exactly those. A scheduled job is listed in
+`jobs/registry.json` and runs in the VMs that choose it:
+
+```bash
+AGENT_JOBS="inbox-check" ./setup-agent-vm.sh     # this VM runs the job from now on
+AGENT_JOBS="" ./setup-agent-vm.sh                # this VM runs no job
+```
+
+A run is `claude -p` in `~/agent-jobs/NAME`, with only the job's tools. Nobody is there
+to approve anything, so everything else is refused. `inbox-check` reads the mail of the
+last two days every 30 minutes, records replies to applications in the collections
+`mail` and `job_applications`, and marks those that need you (`needs_person: true`).
+Run it in one VM only.
+
 ### Shared database
 
 In a VM, `agent-db` is `mongosh`, signed in to the database `agents`:
@@ -377,7 +413,8 @@ On the host, as admin:
 Open `http://<host address>:8080` from a device in your network, or
 `https://<host>.<tailnet>.ts.net` over Tailscale, and sign in with the dashboard's
 password. It shows Claude Code and Codex. For Antigravity it only shows whether it
-runs.
+runs. The pages Tools and Jobs list the catalogs, which VM has what, how often each tool
+was called, and every run of a job.
 
 ### Check and update
 

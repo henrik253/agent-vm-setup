@@ -28,7 +28,8 @@ CONFLICTING_ENV = (
     "OPENAI_IDENTITY_TOKEN_FILE", "OPENAI_FEDERATION_RULE_ID",
 )
 INPUT_KEYS = {"CLAUDE_CODE_OAUTH_TOKEN", "CODEX_AUTH_JSON_B64"}
-OPTIONAL_KEYS = {"GH_TOKEN"}
+OPTIONAL_KEYS = {"GH_TOKEN", "AGENT_MAIL_ADDRESS", "AGENT_MAIL_APP_PASSWORD"}
+MAIL_KEYS = ("AGENT_MAIL_ADDRESS", "AGENT_MAIL_APP_PASSWORD")
 # gh refuses to store a login while one of these is set.
 GH_TOKEN_ENV = ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN")
 
@@ -56,7 +57,9 @@ def read_env(path):
             if len(value) < 2 or value[-1] != value[0]:
                 raise SetupError(f"Unclosed quote at line {number}.")
             value = value[1:-1]
-        if not value or re.search(r"[\s\x00-\x1f\x7f]", value):
+        # Google shows an app password in groups of four, so there it may hold spaces.
+        allowed = value.replace(" ", "") if key == "AGENT_MAIL_APP_PASSWORD" else value
+        if not allowed or re.search(r"[\s\x00-\x1f\x7f]", allowed):
             raise SetupError(f"Missing or invalid credential value at line {number}.")
         values[key] = value
     if not INPUT_KEYS <= values.keys():
@@ -72,7 +75,33 @@ def read_env(path):
     except (ValueError, UnicodeError, binascii.Error):
         raise SetupError("CODEX_AUTH_JSON_B64 must contain base64-encoded auth.json.") from None
     validate_codex_auth(auth)
-    return token, auth, gh_token
+    return token, auth, gh_token, read_mail(values)
+
+
+def read_mail(values):
+    """The mail account for the agent-mail tool, or None when the input has none."""
+    given = [key for key in MAIL_KEYS if values.get(key)]
+    if not given:
+        return None
+    if len(given) != len(MAIL_KEYS):
+        raise SetupError("Give both AGENT_MAIL_ADDRESS and AGENT_MAIL_APP_PASSWORD, or neither.")
+    address = values["AGENT_MAIL_ADDRESS"]
+    if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", address):
+        raise SetupError("AGENT_MAIL_ADDRESS must be an email address.")
+    # Google shows app passwords in groups of four letters; the spaces are not part of it.
+    password = values["AGENT_MAIL_APP_PASSWORD"].replace(" ", "")
+    if not re.fullmatch(r"[A-Za-z0-9]{8,64}", password):
+        raise SetupError("AGENT_MAIL_APP_PASSWORD must be an app password (letters and digits).")
+    return {"AGENT_MAIL_ADDRESS": address, "AGENT_MAIL_APP_PASSWORD": password}
+
+
+def install_mail(mail, mail_dir):
+    """Write the account file that tools/agent-mail reads, private to this user."""
+    path = mail_dir / "account.env"
+    mail_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    mail_dir.chmod(0o700)
+    private_write(path, "".join(f"{key}={value}\n" for key, value in mail.items()))
+    print("Installed the mail account for the agent-mail tool (read-only access).")
 
 
 def validate_codex_auth(auth):
@@ -123,8 +152,8 @@ def codex_config(text):
     return prefix + text
 
 
-def install_credentials(env_file, claude_dir, codex_dir, replace_codex):
-    token, auth, gh_token = read_env(env_file)
+def install_credentials(env_file, claude_dir, codex_dir, replace_codex, mail_dir=None):
+    token, auth, gh_token, mail = read_env(env_file)
     if gh_token and not shutil.which("gh"):
         raise SetupError("gh is missing; run setup-agent-vm.sh first, or remove GH_TOKEN from the input.")
     settings_path = claude_dir / "settings.json"
@@ -133,8 +162,12 @@ def install_credentials(env_file, claude_dir, codex_dir, replace_codex):
     # Validate every input and destination before changing agent configuration.
     for directory in (claude_dir, codex_dir):
         check_path(directory, directory=True)
+    mail_dir = mail_dir or Path.home() / ".config/agent-mail"
     for path in (settings_path, config_path, auth_path):
         check_path(path)
+    if mail:
+        check_path(mail_dir, directory=True)
+        check_path(mail_dir / "account.env")
     settings = json.loads(settings_path.read_text()) if settings_path.exists() else {}
     if not isinstance(settings, dict) or not isinstance(settings.get("env", {}), dict):
         raise SetupError("Claude user settings must contain a JSON object and an env object.")
@@ -161,6 +194,8 @@ def install_credentials(env_file, claude_dir, codex_dir, replace_codex):
     else:
         private_write(auth_path, json.dumps(auth, indent=2) + "\n")
     print("Installed subscription credentials with private file permissions.")
+    if mail:
+        install_mail(mail, mail_dir)
     return gh_token
 
 

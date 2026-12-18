@@ -27,6 +27,8 @@
 #                             Codex control (localhost only)
 #   MONGO_VERSION=9.0         release series of mongosh, the client for the shared
 #                             database on the host (see setup-host-db.sh)
+#   AGENT_JOBS="inbox-check"  scheduled jobs this VM runs (names from jobs/registry.json),
+#                             kept for later runs; AGENT_JOBS="" runs none
 
 set -euo pipefail
 
@@ -43,6 +45,11 @@ OLD_CHROME_PROFILE="$HOME/.hermes-chrome"   # its name while Hermes used it
 # newer version here (npm view chrome-devtools-mcp version) and run the script again.
 CHROME_MCP_VERSION=1.17.0
 LOG="$HOME/setup-agent-vm.log"
+# The catalogs of the agents' extra tools and of the scheduled jobs; the monitor lists them.
+REPO_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]-}")" && pwd)
+TOOLS_REGISTRY="$REPO_DIR/tools/registry.json"
+JOBS_REGISTRY="$REPO_DIR/jobs/registry.json"
+JOBS_CONF="$HOME/.config/agent-jobs"
 
 FALLBACKS=()   # third-party repos that had to use the noble suite
 WARNINGS=()
@@ -191,18 +198,53 @@ run_check() {
     printf "$fmt" "Chrome CDP" "${c_green}listening on $(echo $listen) (localhost only)${c_off}"
     curl -fs "http://127.0.0.1:$CDP_PORT/json/version" | jq -r '"  " + .Browser' 2>/dev/null || true
   fi
-  local tool="$HOME/.local/bin/agent-browser-mcp"
-  if jq -e --arg t "$tool" '.mcpServers["chrome-devtools"].command == $t' "$HOME/.claude.json" >/dev/null 2>&1; then
-    printf "$fmt" "Claude Code tool" "${c_green}chrome-devtools $(sed -n 's/.*chrome-devtools-mcp@\([0-9.]*\).*/\1/p' "$tool" 2>/dev/null)${c_off}"
-  else
-    printf "$fmt" "Claude Code tool" "${c_red}NOT FOUND (chrome-devtools; run this script again)${c_off}"
-  fi
-  if grep -qs '^\[mcp_servers\.chrome-devtools\]' "$HOME/.codex/config.toml"; then
-    printf "$fmt" "Codex tool" "${c_green}chrome-devtools${c_off}"
-  else
-    printf "$fmt" "Codex tool" "${c_red}NOT FOUND (chrome-devtools; run this script again)${c_off}"
-  fi
   if sudo ufw status | grep -q "$CDP_PORT.*DENY"; then printf "$fmt" "ufw $CDP_PORT" "explicitly denied"; fi
+
+  step "Agent tools (tools/registry.json)"
+  local name kind scope command
+  while IFS=$'\t' read -r name kind scope command; do
+    if [[ $kind == mcp && $scope == jobs ]]; then
+      local open=()
+      jq -e --arg n "$name" '.mcpServers[$n]' "$HOME/.claude.json" >/dev/null 2>&1 && open+=("Claude Code")
+      grep -qs "^\[mcp_servers\.$name\]" "$HOME/.codex/config.toml" && open+=("Codex")
+      if ((${#open[@]})); then
+        printf "$fmt" "$name" "${c_red}also in the sessions of ${open[*]}; it is for jobs only (run this script again)${c_off}"
+      elif [[ -x $HOME/.local/bin/$command ]]; then
+        printf "$fmt" "$name" "${c_green}for scheduled jobs only${c_off}"
+      else
+        printf "$fmt" "$name" "${c_red}NOT FOUND ($command; run this script again)${c_off}"
+      fi
+    elif [[ $kind == mcp ]]; then
+      local where=()
+      jq -e --arg n "$name" '.mcpServers[$n]' "$HOME/.claude.json" >/dev/null 2>&1 && where+=("Claude Code")
+      grep -qs "^\[mcp_servers\.$name\]" "$HOME/.codex/config.toml" && where+=("Codex")
+      if ((${#where[@]} == 2)); then
+        printf "$fmt" "$name" "${c_green}for Claude Code and Codex${c_off}"
+      else
+        printf "$fmt" "$name" "${c_red}NOT FOUND for $( ((${#where[@]})) && echo "one of them; only ${where[*]} has it" || echo "Claude Code and Codex") (run this script again)${c_off}"
+      fi
+    elif [[ -x $HOME/.local/bin/$name ]]; then
+      printf "$fmt" "$name" "${c_green}command installed${c_off}"
+    else
+      printf "$fmt" "$name" "not installed yet (comes with its login from the host)"
+    fi
+  done < <(jq -r '.tools[] | [.name, .kind, .scope, .command] | @tsv' "$TOOLS_REGISTRY" 2>/dev/null)
+  if [[ -s $HOME/.config/agent-mail/account.env ]]; then
+    printf "$fmt" "mail account" "${c_green}installed${c_off}"
+  else
+    printf "$fmt" "mail account" "none yet (AGENT_MAIL_* in the .env for setup-agent-auth.sh)"
+  fi
+
+  step "Scheduled jobs (jobs/registry.json)"
+  local jobs; jobs=$(enabled_jobs)
+  [[ -n $jobs ]] || printf "$fmt" "jobs" "none in this VM (AGENT_JOBS=\"NAME ...\" ./setup-agent-vm.sh)"
+  for name in $jobs; do
+    if [[ $(systemctl --user is-active "agent-job-$name.timer" 2>/dev/null || true) == active ]]; then
+      printf "$fmt" "$name" "${c_green}scheduled, next run $(systemctl --user show "agent-job-$name.timer" -p NextElapseUSecRealtime --value 2>/dev/null)${c_off}"
+    else
+      printf "$fmt" "$name" "${c_red}timer not active (systemctl --user status agent-job-$name.timer)${c_off}"
+    fi
+  done
 
   step "Shared database (MongoDB on the host)"
   if [[ ! -s $HOME/.config/agent-vm/db.env || ! -x $HOME/.local/bin/agent-db ]]; then
@@ -645,13 +687,172 @@ EOF
   npx -y "chrome-devtools-mcp@$CHROME_MCP_VERSION" --version >/dev/null \
     || warn "Chrome DevTools MCP $CHROME_MCP_VERSION could not be downloaded; the agents fetch it on first use"
 
-  # Registered again on every run, so a changed launcher takes effect.
-  claude mcp remove --scope user chrome-devtools >/dev/null 2>&1 || true
-  claude mcp add --scope user chrome-devtools -- "$tool" >/dev/null \
-    || warn "Claude Code: the browser tool could not be added (claude mcp add --scope user chrome-devtools -- $tool)"
-  codex mcp remove chrome-devtools >/dev/null 2>&1 || true
-  codex mcp add chrome-devtools -- "$tool" >/dev/null \
-    || warn "Codex: the browser tool could not be added (codex mcp add chrome-devtools -- $tool)"
+  register_tool chrome-devtools "$tool"
+}
+
+# register_tool NAME LAUNCHER: an MCP tool for Claude Code and Codex. Registered again on
+# every run, so a changed launcher takes effect. Only tools in tools/registry.json.
+register_tool() {
+  local name=$1 launcher=$2
+  jq -e --arg n "$name" '.tools[] | select(.name == $n and .kind == "mcp" and .scope == "agents")' "$TOOLS_REGISTRY" >/dev/null \
+    || die "$name is not an MCP tool for the agents in tools/registry.json; add it there first"
+  claude mcp remove --scope user "$name" >/dev/null 2>&1 || true
+  claude mcp add --scope user "$name" -- "$launcher" >/dev/null \
+    || warn "Claude Code: the tool $name could not be added (claude mcp add --scope user $name -- $launcher)"
+  codex mcp remove "$name" >/dev/null 2>&1 || true
+  codex mcp add "$name" -- "$launcher" >/dev/null \
+    || warn "Codex: the tool $name could not be added (codex mcp add $name -- $launcher)"
+}
+
+# unregister_tool NAME: take a jobs-only tool out of Claude Code's and Codex's sessions,
+# where an earlier version of this script put it.
+unregister_tool() {
+  local name=$1
+  if jq -e --arg n "$name" '.mcpServers[$n]' "$HOME/.claude.json" >/dev/null 2>&1; then
+    claude mcp remove --scope user "$name" >/dev/null && echo "Removed $name from Claude Code's sessions (it is for jobs only)."
+  fi
+  if grep -qs "^\[mcp_servers\.$name\]" "$HOME/.codex/config.toml"; then
+    codex mcp remove "$name" >/dev/null && echo "Removed $name from Codex's sessions (it is for jobs only)."
+  fi
+}
+
+# agent-mail: read-only access to the agents' mailbox, for scheduled jobs only, so that
+# exactly one job reads the mail and no Claude Code or Codex session can. Standard
+# library only, so it runs on the system Python. The account comes with setup-agent-auth.sh.
+setup_mail_tool() {
+  step "Mail tool for scheduled jobs (agent-mail, read-only)"
+  load_user_path
+  local lib="$HOME/.local/lib/agent-tools" tool="$HOME/.local/bin/agent-mail-mcp"
+  install -d -m 0755 "$lib" "$HOME/.local/bin"
+  install -m 0644 "$REPO_DIR/tools/agent-mail/agent_mail.py" "$lib/agent_mail.py"
+  cat >"$tool" <<EOF
+#!/usr/bin/env bash
+# agent-mail: read-only access to the agents' mailbox, started by scheduled jobs only.
+# Written by setup-agent-vm.sh from tools/agent-mail/agent_mail.py.
+exec /usr/bin/python3 -I "$lib/agent_mail.py" "\$@"
+EOF
+  chmod +x "$tool"
+  unregister_tool agent-mail
+}
+
+# The jobs this VM runs: AGENT_JOBS if set (and then remembered), else what was remembered.
+enabled_jobs() {
+  if [[ -n ${AGENT_JOBS+set} ]]; then
+    tr ', ' '\n\n' <<<"$AGENT_JOBS" | sed '/^$/d' | sort -u | tr '\n' ' '
+  else
+    cat "$JOBS_CONF/enabled" 2>/dev/null || true
+  fi
+}
+
+# Scheduled agent runs: a systemd user timer per job, which starts `agent-job NAME`. The
+# runner gives the agent only the job's tools from tools/registry.json; each run is an
+# ordinary session in ~/agent-jobs/NAME, so the monitor shows it like any other.
+setup_jobs() {
+  step "Scheduled jobs (jobs/registry.json)"
+  local units="$HOME/.config/systemd/user" jobs name
+  jobs=$(enabled_jobs)
+  install -d -m 0700 "$JOBS_CONF"
+  install -d -m 0755 "$units" "$HOME/agent-jobs"
+  for name in $jobs; do
+    jq -e --arg n "$name" '.jobs[] | select(.name == $n)' "$JOBS_REGISTRY" >/dev/null \
+      || die "AGENT_JOBS: there is no job '$name' in jobs/registry.json"
+  done
+  echo "$jobs" >"$JOBS_CONF/enabled"
+
+  cat >"$HOME/.local/bin/agent-job" <<'EOF'
+#!/usr/bin/env bash
+# agent-job NAME: one run of a scheduled job, as its systemd timer starts it.
+# Written by setup-agent-vm.sh; the job comes from ~/.config/agent-jobs/NAME.json.
+set -euo pipefail
+name=${1:?usage: agent-job NAME}
+[[ $name =~ ^[a-z0-9][a-z0-9-]*$ ]] || { echo "agent-job: invalid job name" >&2; exit 2; }
+job="$HOME/.config/agent-jobs/$name.json"
+[[ -f $job ]] || { echo "agent-job: no job $name here (setup-agent-vm.sh installs jobs)" >&2; exit 2; }
+export PATH="$HOME/.local/bin:$PATH"
+export NVM_DIR="$HOME/.nvm"
+. "$NVM_DIR/nvm.sh" >/dev/null 2>&1 || true
+[[ $(jq -r .agent "$job") == claude-code ]] || { echo "agent-job: only claude-code jobs can run yet" >&2; exit 2; }
+work="$HOME/agent-jobs/$name"
+mkdir -p "$work"
+cd "$work"
+# Only the job's tools: its MCP servers and nothing else, its commands through Bash and
+# no other command, no other built-in tool. Anything else is refused, not asked about.
+mcp=$(jq -c '{mcpServers: (.mcp | with_entries(.value = {type: "stdio", command: .value}))}' "$job")
+allowed=$(jq -r '[(.mcp | keys[] | "mcp__" + .), (.commands[] | "Bash(" + . + " *)")] | join(",")' "$job")
+builtin=$(jq -r 'if (.commands | length) > 0 then "Bash" else "" end' "$job")
+jq -r .prompt "$job" | exec claude -p --strict-mcp-config --mcp-config "$mcp" --tools "$builtin" \
+  --allowedTools "$allowed" --permission-mode dontAsk --output-format text
+EOF
+  chmod 755 "$HOME/.local/bin/agent-job"
+
+  # Remove the jobs this VM no longer runs.
+  local unit old
+  for unit in "$units"/agent-job-*.timer; do
+    [[ -e $unit ]] || continue
+    old=$(basename "$unit" .timer); old=${old#agent-job-}
+    if [[ " $jobs " != *" $old "* ]]; then
+      systemctl --user disable --now "agent-job-$old.timer" >/dev/null 2>&1 || true
+      rm -f "$units/agent-job-$old.timer" "$units/agent-job-$old.service" "$JOBS_CONF/$old.json"
+      echo "Removed the job $old."
+    fi
+  done
+
+  local title schedule timeout tool kind launcher
+  for name in $jobs; do
+    schedule=$(jq -r --arg n "$name" '.jobs[] | select(.name == $n) | .schedule' "$JOBS_REGISTRY")
+    systemd-analyze calendar "$schedule" >/dev/null 2>&1 || die "job $name: '$schedule' is not a systemd calendar time"
+    # The job as the runner reads it, with each tool resolved to how it is started here.
+    local mcp='{}' commands='[]'
+    for tool in $(jq -r --arg n "$name" '.jobs[] | select(.name == $n) | .tools[]' "$JOBS_REGISTRY"); do
+      kind=$(jq -r --arg t "$tool" '.tools[] | select(.name == $t) | .kind' "$TOOLS_REGISTRY")
+      case $kind in
+        mcp)
+          launcher="$HOME/.local/bin/$(jq -r --arg t "$tool" '.tools[] | select(.name == $t) | .command' "$TOOLS_REGISTRY")"
+          [[ -x $launcher ]] || die "job $name needs the tool $tool, which is not installed ($launcher)"
+          mcp=$(jq -c --arg t "$tool" --arg l "$launcher" '. + {($t): $l}' <<<"$mcp") ;;
+        command) commands=$(jq -c --arg t "$tool" '. + [$t]' <<<"$commands") ;;
+        *) die "job $name: the tool $tool is not in tools/registry.json" ;;
+      esac
+    done
+    jq --arg n "$name" --argjson mcp "$mcp" --argjson commands "$commands" \
+      '.jobs[] | select(.name == $n) | . + {mcp: $mcp, commands: $commands}' "$JOBS_REGISTRY" >"$JOBS_CONF/$name.json"
+    chmod 600 "$JOBS_CONF/$name.json"
+    title=$(jq -r --arg n "$name" '.jobs[] | select(.name == $n) | .title' "$JOBS_REGISTRY")
+    timeout=$(jq -r --arg n "$name" '.jobs[] | select(.name == $n) | .timeout_minutes // 15' "$JOBS_REGISTRY")
+    cat >"$units/agent-job-$name.service" <<EOF
+[Unit]
+Description=Agent job $name: $title
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/agent-job $name
+TimeoutStartSec=${timeout}min
+UMask=0077
+EOF
+    cat >"$units/agent-job-$name.timer" <<EOF
+[Unit]
+Description=Schedule of agent job $name
+
+[Timer]
+OnCalendar=$schedule
+Persistent=true
+RandomizedDelaySec=60
+
+[Install]
+WantedBy=timers.target
+EOF
+  done
+  systemctl --user daemon-reload
+  for name in $jobs; do
+    systemctl --user enable --now "agent-job-$name.timer" >/dev/null
+    echo "Job $name: scheduled ($(jq -r --arg n "$name" '.jobs[] | select(.name == $n) | .schedule_text // .schedule' "$JOBS_REGISTRY"))."
+  done
+  [[ -n $jobs ]] || echo "This VM runs no scheduled jobs (AGENT_JOBS=\"NAME ...\" to choose some)."
+  # Timers of a user run only while the user is logged in, unless the user lingers.
+  if [[ -n $jobs && $(loginctl show-user "$USER" --property=Linger --value 2>/dev/null) != yes ]]; then
+    sudo loginctl enable-linger "$USER"
+  fi
 }
 
 setup_firewall() {
@@ -691,6 +892,9 @@ ${c_bold}Sign-ins left for you (none were done by this script):${c_off}
                 sign in to the sites the agents should use. Claude Code and Codex control
                 it through their browser tool 'chrome-devtools' while it is open.
                 Keep it a dedicated agent account, not your personal one.
+  Mail          AGENT_MAIL_ADDRESS and AGENT_MAIL_APP_PASSWORD in that .env give the
+                tool 'agent-mail' read-only access to the agents' mailbox. Only the
+                scheduled job inbox-check uses it (AGENT_JOBS="inbox-check", one VM only).
   Tailscale     $( [[ $INSTALL_TAILSCALE == 1 ]] && echo "'sudo tailscale up' and open the printed URL" || echo "(not installed; re-run with INSTALL_TAILSCALE=1)" )
   Shared DB     on the HOST, './setup-host-db.sh --add-vm $(hostname)' gives this VM its login
                 for the shared database and the 'agent-db' command (README, "Connect a VM").
@@ -742,6 +946,8 @@ main() {
   setup_codex
   setup_agent_chrome
   setup_browser_tool
+  setup_mail_tool
+  setup_jobs
   setup_firewall
   run_check
   final_notes

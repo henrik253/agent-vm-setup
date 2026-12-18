@@ -5,4 +5,4 @@ stored there, takes screenshots of the VMs through libvirt, and serves the web
 application. It only reads: nothing here can send anything to an agent.
 """
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"

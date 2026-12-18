@@ -19,6 +19,7 @@ from pathlib import Path
 
 from . import __version__
 from .adapters import default_adapters
+from .inventory import inventory
 from .procs import running_agents, system_load
 from .records import Batch
 from .redact import Redactor, clean_batch, local_secrets
@@ -30,6 +31,7 @@ DISCOVER_SECONDS = 10      # how often to look for new log files
 HOT_SECONDS = 3600         # files changed this recently are checked on every pass
 HEARTBEAT_SECONDS = 15
 SECRETS_SECONDS = 300      # how often to re-read this VM's credential files
+INVENTORY_SECONDS = 60     # how often to look at the installed tools and jobs
 FORGET_DAYS = 30           # drop the state of files untouched for this long
 CHUNK_BYTES = 4 << 20      # read at most this much of one file per pass ...
 PASS_BYTES = 16 << 20      # ... and this much in total, so a backlog arrives in pieces
@@ -77,6 +79,8 @@ class Collector:
         self._waiting: dict[str, list[Path]] = {}
         self._discovered_at = 0.0
         self._heartbeat_at = 0.0
+        self._inventory: dict = {}
+        self._inventory_at = float("-inf")
         self._backlog = False
         self._load_state()
 
@@ -240,6 +244,12 @@ class Collector:
         if not force and now - self._heartbeat_at < HEARTBEAT_SECONDS:
             return
         self._heartbeat_at = now
+        if now - self._inventory_at >= INVENTORY_SECONDS:
+            try:
+                self._inventory = inventory(self.home)
+            except Exception:  # a report without it is better than none
+                log.exception("could not look at the installed tools and jobs")
+            self._inventory_at = now
         info = {
             "seen_at": datetime.fromtimestamp(now, tz=timezone.utc),
             "collector": __version__,
@@ -247,6 +257,7 @@ class Collector:
             "agents": [adapter.name for adapter in self.adapters],
             "procs": running_agents(),
             **system_load(),
+            **self._inventory,
         }
         self.sink.heartbeat(self.vm, info)
 

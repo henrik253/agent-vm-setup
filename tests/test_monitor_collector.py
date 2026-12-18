@@ -10,7 +10,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "monitor/collector"))
 
-from agent_collector import procs  # noqa: E402
+from agent_collector import inventory, procs  # noqa: E402
 from agent_collector.__main__ import database_login, login_watch  # noqa: E402
 from agent_collector.adapters.claude import ClaudeAdapter, classify_prompt, tool_summary  # noqa: E402
 from agent_collector.adapters.codex import CodexAdapter, normalize_usage  # noqa: E402
@@ -692,6 +692,72 @@ class LoginTests(unittest.TestCase):
             (home / ".config/agent-vm").mkdir(parents=True)
             (home / ".config/agent-vm/db.env").write_text("AGENT_DB_URI=mongodb://agent-vm1:pw@192.168.122.1/agents\n")
             self.assertTrue(changed())
+
+
+
+class InventoryTests(unittest.TestCase):
+    """What the heartbeat says about the VM's tools and jobs."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.home = Path(self.temp.name)
+
+    def test_tools_come_from_both_agents_configs_and_the_agent_commands(self):
+        (self.home / ".claude.json").write_text(json.dumps(
+            {"mcpServers": {"chrome-devtools": {"command": "x", "env": {"SECRET": "never sent"}}, "agent-mail": {}}}))
+        (self.home / ".codex").mkdir()
+        (self.home / ".codex/config.toml").write_text('model = "m"\n[mcp_servers.chrome-devtools]\ncommand = "x"\n')
+        (self.home / ".local/bin").mkdir(parents=True)
+        for name in ("agent-db", "agent-chrome", "mongosh"):
+            (self.home / ".local/bin" / name).write_text("#!/bin/sh\n")
+        tools = inventory.installed_tools(self.home)
+        self.assertEqual(tools, {"claude-code": ["agent-mail", "chrome-devtools"], "codex": ["chrome-devtools"],
+                                 "commands": ["agent-chrome", "agent-db"]})
+        self.assertNotIn("never sent", json.dumps(tools))
+
+    def test_missing_or_broken_configs_leave_their_agent_out(self):
+        (self.home / ".claude.json").write_text("{not json")
+        self.assertEqual(inventory.installed_tools(self.home), {})
+
+    def test_jobs_report_their_timer_and_last_run(self):
+        jobs = self.home / ".config/agent-jobs"
+        jobs.mkdir(parents=True)
+        (jobs / "inbox-check.json").write_text("{}")
+        (jobs / "enabled").write_text("inbox-check")
+        calls = []
+
+        class Result:
+            def __init__(self, stdout):
+                self.stdout = stdout
+
+        def run(command, **_):
+            calls.append(command)
+            if command[4].endswith(".timer"):
+                return Result("ActiveState=active\nNextElapseUSecRealtime=@1797336000\nLastTriggerUSec=@1797334200\n")
+            return Result("ActiveState=inactive\nResult=exit-code\nExecMainStatus=1\n"
+                          "ExecMainStartTimestamp=@1797334201\nExecMainExitTimestamp=@1797334290\n")
+
+        found = inventory.scheduled_jobs(self.home, run)
+        self.assertEqual(len(found), 1)
+        job = found[0]
+        self.assertEqual((job["name"], job["scheduled"], job["running"]), ("inbox-check", True, False))
+        self.assertEqual((job["last_result"], job["exit_status"]), ("exit-code", 1))
+        self.assertEqual(job["next_run"].timestamp(), 1797336000)
+        self.assertEqual(job["last_run"].timestamp(), 1797334201)
+        self.assertTrue(all(c[:4] == ["systemctl", "--user", "show", "--timestamp=unix"] for c in calls))
+
+    def test_a_job_that_never_ran_has_no_times(self):
+        (self.home / ".config/agent-jobs").mkdir(parents=True)
+        (self.home / ".config/agent-jobs/inbox-check.json").write_text("{}")
+
+        class Result:
+            stdout = "ActiveState=inactive\nNextElapseUSecRealtime=\nExecMainStartTimestamp=@0\nResult=success\n"
+
+        job = inventory.scheduled_jobs(self.home, lambda *a, **k: Result())[0]
+        self.assertIsNone(job["last_run"])
+        self.assertIsNone(job["next_run"])
+        self.assertFalse(job["scheduled"])
 
 
 if __name__ == "__main__":

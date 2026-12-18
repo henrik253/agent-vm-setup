@@ -18,7 +18,10 @@ owns the machines. This file is for you.
 | `monitor/collector/` | VM | Python: reads the agents' session logs, reports to the database `agents_monitor` |
 | `monitor/server/` | host | Python (FastAPI): the dashboard's API, sign-in, live stream, VM screens |
 | `monitor/web/` | host | React and TypeScript: the dashboard, built to `monitor/web/dist/` |
+| `tools/registry.json`, `tools/agent-mail/` | VM | The agents' extra tools; `setup-agent-vm.sh` installs exactly these |
+| `jobs/registry.json` | VM | Scheduled agent runs, chosen per VM with `AGENT_JOBS` |
 | `tests/` | anywhere | Unit tests, with fake CLIs |
+| `docs/architecture.md` | | One-page overview: parts, technologies, where the dashboard's data comes from |
 | `docs/planned.md` | | Things that are decided but not built yet |
 
 ## Installing an agent VM
@@ -37,9 +40,10 @@ failure is repaired in the script and committed, not worked around by hand.
    background and follow `~/setup-agent-vm.log`. Every step starts with a `==> ` line.
 2. **Judge the result.** The run is good when the log ends with the "Next:" notes and
    `./setup-agent-vm.sh --check` shows no `NOT FOUND`, every service as running or
-   active, and nothing marked `EXPOSED`. Three lines are expected at this point and
-   are fine: Chrome CDP "not running", the shared database "no login yet", and the
-   monitor's collector "not installed".
+   active, and nothing marked `EXPOSED`. Some lines are expected at this point and
+   are fine: Chrome CDP "not running", `agent-db` "not installed yet", the mail
+   account "none yet", jobs "none in this VM", the shared database "no login yet",
+   and the monitor's collector "not installed".
 3. **When a step fails, repair it** as described below, then run the setup command
    again from the top. It skips or refreshes what is already done.
 4. **Leave the person's and the host's parts alone.** Do not sign in to Codex,
@@ -90,6 +94,9 @@ failure is repaired in the script and committed, not worked around by hand.
 - A third-party apt repo that has no suite for this Ubuntu release yet falls back to
   `noble` through `pick_suite`, which also records the fallback for the final notes.
 - `README.md` is the installation guide. Keep it in step with what the scripts do.
+- A new tool for the agents goes into `tools/registry.json` first, and is installed with
+  `register_tool`. A new scheduled job goes into `jobs/registry.json`. The tests check
+  that nothing is installed beside them.
 
 Checks:
 

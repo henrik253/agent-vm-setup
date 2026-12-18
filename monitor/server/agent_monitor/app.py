@@ -18,6 +18,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from starlette.datastructures import MutableHeaders
 
 from . import __version__, auth
+from . import catalog
 from . import status as st
 from . import usage as us
 from .config import Settings, is_blocked
@@ -29,6 +30,8 @@ log = logging.getLogger("agent_monitor")
 
 OPEN_API_PATHS = ("/api/login", "/api/logout", "/api/me")
 RECENT_HOURS = 48           # sessions this recent take part in the "is it running" estimate
+TOOL_DAYS = 7               # the Tools page counts the calls of this many days
+JOB_RUNS = 10               # the Jobs page shows this many runs per job
 LOOPBACK = ("127.0.0.1", "::1")
 SECURITY_HEADERS = {
     "X-Content-Type-Options": "nosniff",
@@ -441,6 +444,73 @@ def create_app(settings: Settings, database: Database | None = None, screens: Sc
         limit = bounded(limit, 1, 1000)
         found = await db.claims.find(query).sort("ts", -1).limit(limit).to_list(limit)
         return {"claims": found, "more": len(found) == limit}
+
+    # ------------------------------------------------------------------ tools and jobs
+
+    def read_catalog(reader) -> tuple[list[dict], str | None]:
+        try:
+            return reader(settings.repo_dir), None
+        except catalog.CatalogError as error:
+            return [], str(error)
+
+    @app.get("/api/tools")
+    async def tools_list():
+        """The catalog's tools: where they are installed, and how much the agents use them."""
+        now = utcnow()
+        since = now - timedelta(days=TOOL_DAYS)
+        entries, problem = read_catalog(catalog.tools)
+        vms = {vm["_id"]: vm for vm in await db.vms.find({}, {"tools": 1, "seen_at": 1}).to_list(500)}
+        result = []
+        for tool in entries:
+            calls = {"kind": "tool_call", "ts": {"$gte": since}, **catalog.call_filter(tool)}
+            cursor = await db.events.aggregate([
+                {"$match": calls},
+                {"$group": {"_id": {"vm": "$vm", "agent": "$agent"}, "calls": {"$sum": 1}, "last": {"$max": "$ts"}}},
+                {"$sort": {"calls": -1}}])
+            usage = [{"vm": row["_id"]["vm"], "agent": row["_id"]["agent"], "calls": row["calls"], "last": row["last"]}
+                     for row in await cursor.to_list(500)]
+            recent = await db.events.find(calls, {"ts": 1, "vm": 1, "agent": 1, "session": 1, "summary": 1,
+                                                  "tool.name": 1}).sort("ts", -1).limit(8).to_list(8)
+            installed = {name: catalog.installed_on(tool, vm.get("tools") or {}) for name, vm in sorted(vms.items())}
+            result.append({**tool, "installed": installed, "usage": usage, "recent": recent,
+                           "calls": sum(row["calls"] for row in usage),
+                           "last_used": max((row["last"] for row in usage), default=None)})
+        # Tools a VM has that the catalog does not list: added by hand, or left over.
+        listed = {tool["name"] for tool in entries}
+        unlisted: dict = {}
+        for name, vm in sorted(vms.items()):
+            for agent, names in (vm.get("tools") or {}).items():
+                if agent == "commands":
+                    continue
+                for tool in names or []:
+                    if tool not in listed:
+                        unlisted.setdefault(tool, {}).setdefault(name, []).append(agent)
+        return {"now": now, "since": since, "problem": problem, "tools": result,
+                "unlisted": [{"name": name, "installed": where} for name, where in sorted(unlisted.items())],
+                "reporting": sorted(name for name, vm in vms.items() if "tools" in vm)}
+
+    @app.get("/api/jobs")
+    async def jobs_list():
+        """The catalog's jobs: which VMs run them, when, and their last runs."""
+        now = utcnow()
+        entries, problem = read_catalog(catalog.jobs)
+        vms, online, alive = await status_context(now)
+        result = []
+        for job in entries:
+            where = []
+            for name in sorted(vms):
+                found = next((j for j in vms[name].get("jobs") or [] if j.get("name") == job["name"]), None)
+                if found:
+                    where.append({**found, "vm": name, "online": online[name]})
+            runs = await db.sessions.find({"cwd": catalog.job_cwd(job["name"]), "parent": None}) \
+                .sort("last_event_at", -1).limit(JOB_RUNS).to_list(JOB_RUNS)
+            result.append({**job, "vms": where, "runs": [session_view(s, status_of(s, now, online, alive)) for s in runs]})
+        listed = {job["name"] for job in entries}
+        unlisted = sorted({(j.get("name"), name) for name, vm in vms.items() for j in vm.get("jobs") or []
+                           if j.get("name") not in listed})
+        return {"now": now, "problem": problem, "jobs": result,
+                "unlisted": [{"name": job, "vm": vm} for job, vm in unlisted],
+                "reporting": sorted(name for name, vm in vms.items() if "jobs" in vm)}
 
     # ------------------------------------------------------------------ screens, stream
 

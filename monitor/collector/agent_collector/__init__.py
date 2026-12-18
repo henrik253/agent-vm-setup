@@ -5,4 +5,4 @@ agents write anyway, and stores what it finds in the monitor's database on the h
 never writes to an agent's files and changes none of their settings.
 """
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"

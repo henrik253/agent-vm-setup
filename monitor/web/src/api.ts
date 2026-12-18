@@ -122,6 +122,76 @@ export interface UsageSession extends UsageValues {
   fresh: number;
 }
 
+export interface ToolCall {
+  _id: string;
+  ts: string;
+  vm: string;
+  agent: string;
+  session: string;
+  summary?: string | null;
+}
+
+export interface Tool {
+  name: string;
+  title?: string;
+  kind: "mcp" | "command" | string;
+  /** "agents": in every Claude Code and Codex session; "jobs": only for scheduled jobs. */
+  scope?: "agents" | "jobs" | string;
+  command?: string;
+  summary?: string;
+  access?: string;
+  agents?: string[];
+  source?: string;
+  /** Per VM: the agents that have it ("command" for a command, "jobs" for a jobs-only tool). */
+  installed: Record<string, string[]>;
+  usage: { vm: string; agent: string; calls: number; last: string }[];
+  recent: ToolCall[];
+  calls: number;
+  last_used: string | null;
+}
+
+export interface Tools {
+  now: string;
+  since: string;
+  problem: string | null;
+  tools: Tool[];
+  unlisted: { name: string; installed: Record<string, string[]> }[];
+  reporting: string[];
+}
+
+export interface JobInVm {
+  vm: string;
+  online: boolean;
+  scheduled: boolean;
+  running: boolean;
+  next_run: string | null;
+  last_run: string | null;
+  last_end: string | null;
+  last_result: string | null;
+  exit_status: number | null;
+}
+
+export interface Job {
+  name: string;
+  title?: string;
+  agent: string;
+  schedule: string;
+  schedule_text?: string;
+  timeout_minutes?: number;
+  tools: string[];
+  prompt: string;
+  vms: JobInVm[];
+  runs: Session[];
+}
+
+export interface Jobs {
+  now: string;
+  problem: string | null;
+  jobs: Job[];
+  unlisted: { name: string; vm: string }[];
+  reporting: string[];
+}
+
 export type Record_ = { _id: string; ts?: string; vm?: string; agent?: string; [field: string]: unknown };
 
 export class ApiError extends Error {
@@ -203,6 +273,9 @@ export const api = {
     call<{ from: string; to: string; sessions: UsageSession[]; labels: Record<string, Label> }>(
       `/api/usage/sessions${query(params)}`,
     ),
+
+  tools: () => call<Tools>("/api/tools"),
+  jobs: () => call<Jobs>("/api/jobs"),
 
   worklog: (params: { q?: string; before?: string; limit?: number }) =>
     call<{ entries: Record_[]; more: boolean }>(`/api/worklog${query(params)}`),

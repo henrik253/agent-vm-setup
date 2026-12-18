@@ -1,0 +1,47 @@
+{
+  "about": "Every tool the agents in the VMs get beyond their built-in ones. setup-agent-vm.sh installs exactly these, --check verifies them, and the monitor's Tools page lists them. A tool that is not here does not get installed. scope 'agents': Claude Code and Codex have it in every session. scope 'jobs': only scheduled jobs that name it get it. command: the launcher in ~/.local/bin.",
+  "tools": [
+    {
+      "name": "chrome-devtools",
+      "title": "Browser",
+      "kind": "mcp",
+      "scope": "agents",
+      "command": "agent-browser-mcp",
+      "summary": "Controls Agent Chrome, the VM's browser with the agents' sign-ins: open pages, click, type, read, take screenshots.",
+      "access": "Everything the signed-in browser can do. Chrome's debugging port stays on 127.0.0.1.",
+      "agents": [
+        "claude-code",
+        "codex"
+      ],
+      "source": "npm chrome-devtools-mcp, version pinned in setup-agent-vm.sh (CHROME_MCP_VERSION)"
+    },
+    {
+      "name": "agent-mail",
+      "title": "Mailbox",
+      "kind": "mcp",
+      "scope": "jobs",
+      "command": "agent-mail-mcp",
+      "summary": "Reads the agents' mailbox: list_messages (Gmail search) and read_message.",
+      "access": "Read-only, and only for scheduled jobs: no Claude Code or Codex session has it, so exactly one job reads the mailbox. Cannot send, delete, move or mark mail.",
+      "agents": [
+        "claude-code"
+      ],
+      "source": "tools/agent-mail/agent_mail.py in this repo"
+    },
+    {
+      "name": "agent-db",
+      "title": "Shared database",
+      "kind": "command",
+      "scope": "agents",
+      "command": "agent-db",
+      "summary": "The agents' shared MongoDB on the host: worklog, claims and their own collections.",
+      "access": "Read and write in the database 'agents'. Needs the login from setup-host-db.sh --add-vm.",
+      "agents": [
+        "claude-code",
+        "codex",
+        "antigravity"
+      ],
+      "source": "written by scripts/enroll-vm-db.sh (mongosh with the VM's login)"
+    }
+  ]
+}

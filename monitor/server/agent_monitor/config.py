@@ -78,6 +78,8 @@ class Settings:
     retention_days: int = 30
     usage_retention_days: int = 180
     web_dir: Path = PACKAGE_DIR.parent.parent / "web" / "dist"
+    # The repo checkout the server runs from: its tools/ and jobs/ catalogs.
+    repo_dir: Path = PACKAGE_DIR.parent.parent.parent
     monitor_db: str = "agents_monitor"
     agents_db: str = "agents"
 
@@ -121,6 +123,8 @@ class Settings:
         )
         if values.get("MONITOR_WEB_DIR"):
             settings.web_dir = Path(values["MONITOR_WEB_DIR"])
+        if values.get("MONITOR_REPO_DIR"):
+            settings.repo_dir = Path(values["MONITOR_REPO_DIR"])
         return settings
 
 
