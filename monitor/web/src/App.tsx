@@ -1,3 +1,4 @@
+import { Updates, useRelease } from "./pages/Updates";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { NavLink, Route, Routes } from "react-router";
@@ -24,6 +25,7 @@ const PAGES = [
   { to: "/screens", label: "Screens" },
   { to: "/tools", label: "Tools" },
   { to: "/jobs", label: "Jobs" },
+  { to: "/updates", label: "Updates" },
   { to: "/worklog", label: "Worklog" },
 ];
 
@@ -35,6 +37,7 @@ const LIVE: Record<LiveState, { state: "working" | "quiet" | "offline"; text: st
 };
 
 function Shell() {
+  useRelease();
   const queries = useQueryClient();
   const live = useLiveConnection(true, queries);
   const [theme, setTheme] = useState(storedTheme);
@@ -94,6 +97,7 @@ function Shell() {
           <Route path="/screens/:vm" element={<Screens />} />
           <Route path="/tools" element={<Tools />} />
           <Route path="/jobs" element={<Jobs />} />
+          <Route path="/updates" element={<Updates />} />
           <Route path="/worklog" element={<Worklog />} />
           <Route path="/worklog/claims" element={<Claims />} />
           <Route

@@ -1,0 +1,36 @@
+name: Tested release
+on:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: astral-sh/setup-uv@v6
+      - run: |
+          for f in *.sh scripts/*.sh; do bash -n "$f"; done
+          uv sync --locked --directory monitor/server
+          uv sync --locked --directory monitor/collector
+          monitor/server/.venv/bin/python -m unittest discover -s tests
+          monitor/collector/.venv/bin/python -m unittest discover -s tests -p test_monitor_collector.py
+          cd monitor/web
+          npm ci
+          npm run build
+      - run: |
+          git archive -o release.tar HEAD monitor jobs tools scripts setup-agent-vm.sh
+          tar rf release.tar monitor/web/dist
+          echo "$GITHUB_SHA" > revision
+          tar rf release.tar revision
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release
+          path: release.tar
+          retention-days: 90
