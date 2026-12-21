@@ -398,6 +398,40 @@ class ShapeTests(unittest.TestCase):
         self.assertEqual(sum(series["output"] for series in shaped["series"]), sum(100 - index for index in range(15)))
 
 
+class ScreenTests(unittest.TestCase):
+    """The JPEG quality the page asks for, and how often a VM is captured."""
+
+    def setUp(self):
+        try:
+            from PIL import Image
+        except ImportError:
+            self.skipTest("Pillow is not installed for this interpreter")
+        from agent_monitor import screens
+        self.screens = screens
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        # A noisy picture, so that the JPEG quality changes its size.
+        picture = Path(folder.name) / "screen.png"
+        Image.effect_noise((640, 400), 64).convert("RGB").save(picture)
+        self.calls = Path(folder.name) / "calls"
+        fake = f"sh -c 'echo x >> {self.calls}; cp {picture} \"$1\"' sh {{out}}"
+        self.shots = screens.Screens("qemu:///system", command=fake)
+
+    def test_qualities_are_clamped_to_a_few_steps(self):
+        allowed = self.screens.allowed_quality
+        self.assertEqual([allowed(q) for q in (-5, 0, 21, 33, 80, 95, 100, 10_000)], [20, 20, 20, 35, 80, 95, 95, 95])
+
+    def test_a_lower_quality_makes_a_smaller_picture_of_the_same_capture(self):
+        async def run():
+            return await self.shots.jpeg("vm1", 480, 90), await self.shots.jpeg("vm1", 480, 30)
+        high, low = asyncio.run(run())
+        self.assertLess(len(low), len(high))
+        self.assertEqual(self.calls.read_text().count("x"), 1)  # both from one capture
+
+    def test_a_vm_is_captured_at_most_twice_a_second(self):
+        self.assertGreaterEqual(self.screens.CACHE_SECONDS, 0.5)
+
+
 @unittest.skipIf(create_app is None, "needs the server's packages: run with monitor/server/.venv/bin/python")
 class HttpTests(unittest.TestCase):
     """The parts of the HTTP side that need no database: who is let in, and the login."""

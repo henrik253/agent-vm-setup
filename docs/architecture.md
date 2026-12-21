@@ -68,7 +68,7 @@ what the agents write anyway and puts it in the database `agents_monitor`.
 |---|---|
 | Overview, Sessions, Live feed | The agents' session logs (`~/.claude/projects`, `~/.codex/sessions`), via the collector; running processes from `/proc` |
 | Usage | The token counts in those logs |
-| Screens | `virsh screenshot` on the host, every few seconds |
+| Screens | `virsh screenshot` on the host, 6 to 120 a minute and JPEG quality set by two sliders (at most 120 a minute per VM) |
 | Worklog | The agents' own notes in the database `agents` (`worklog`, `claims`) |
 | Tools | The catalog `tools/registry.json`, which VM has each tool (the collector reads `~/.claude.json` and `~/.codex/config.toml`), and the tool calls in the logs |
 | Jobs | The catalog `jobs/registry.json`, the timers' state (the collector asks systemd), and each run's session (it runs in `~/agent-jobs/NAME`) |

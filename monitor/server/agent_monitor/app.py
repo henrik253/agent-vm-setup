@@ -558,12 +558,12 @@ def create_app(settings: Settings, database: Database | None = None, screens: Sc
     # ------------------------------------------------------------------ screens, stream
 
     @app.get("/api/vms/{vm}/screen.jpg")
-    async def screen(vm: str, w: int = 960):
+    async def screen(vm: str, w: int = 960, q: int = 80):
         # Only VMs a collector reports from: the name goes to virsh as a domain name.
         if not await db.vms.find_one({"_id": vm}, {"_id": 1}) and vm not in settings.vm_domains:
             raise HTTPException(404, "no such VM")
         try:
-            data = await screens.jpeg(vm, w)
+            data = await screens.jpeg(vm, w, q)
         except ScreenError as error:
             return Json({"error": str(error)}, status_code=503, headers={"Cache-Control": "no-store"})
         return Response(data, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
