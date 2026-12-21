@@ -1,7 +1,42 @@
-# Planned
+# Roadmap
 
-Things that are already decided or prepared outside this repo, but that the setup does
-not build yet.
+## Public VPS
+
+**Proposed.** Host selected websites on a virtual private server so they stay
+available when the home laptop is off. Keep the agent dashboard, VM screens,
+vaults and MongoDB private. Live VM access still requires the home host to be online.
+
+### Choose what to host
+
+- [ ] List each website, its audience, domain, runtime, storage and database needs.
+- [ ] Identify dependencies on the home network. Move required public site data to
+      separate VPS storage or defer that site until it can run independently.
+- [ ] Pick a low-risk pilot site. Compare providers by region, resources, backups
+      and total monthly cost. Agree on a budget before renting a server.
+
+### Prepare the server
+
+- [ ] Provision a supported Ubuntu LTS release and enable provider account MFA.
+- [ ] Create a non-root administrator, verify SSH key access and test the provider's
+      recovery console before disabling password and root SSH logins.
+- [ ] Limit administration to a private network such as Tailscale. Allow public
+      web traffic on TCP ports 80 and 443 only. Check both IPv4 and IPv6.
+- [ ] Enable security updates and configure a reverse proxy with automatic HTTPS.
+- [ ] Run each site under a separate service account. Keep secrets outside Git
+      and bind application and database ports to local interfaces.
+
+### Deploy and verify
+
+- [ ] Deploy the pilot to a staging subdomain. Test sign-in, data persistence,
+      HTTPS renewal and service startup after a reboot.
+- [ ] Set up encrypted off-server backups and restore them into a test instance.
+- [ ] Add uptime, disk usage and backup failure alerts. Confirm an alert arrives.
+- [ ] Once the paused updates project resumes, connect tested GitHub Actions
+      builds to a separate VPS deployment process. Test rollback to a prior build.
+- [ ] Record the previous DNS settings, switch the pilot domain and verify it
+      from mobile data with the home laptop offline and the VPN disconnected.
+- [ ] Confirm private services remain unreachable from the public internet.
+      Document recovery steps and repeat the checklist for each remaining site.
 
 ## Agent mailbox
 
