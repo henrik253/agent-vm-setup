@@ -1,7 +1,7 @@
 """The HTTP side of the monitor: the routes the web app calls, and the web app's files.
 
-Every route under /api/ except the login needs the session cookie. All of them read;
-none changes anything in a VM or in the agents' own database.
+Update commands require an authenticated session and queue local requests.
+The coordinator consumes those requests on its next check.
 """
 
 from __future__ import annotations
@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from pathlib import Path
 import re
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
@@ -180,6 +181,28 @@ def create_app(settings: Settings, database: Database | None = None, screens: Sc
         return Json({"error": "internal error"}, status_code=500)
 
     # ------------------------------------------------------------------ login
+
+    updates = Path.home()/".local/state/agent-updates"
+
+    @app.get("/api/updates")
+    async def update_status():
+        file = updates/"status.json"
+        return Json(json.loads(file.read_text()) if file.exists() else {"machines": {}, "history": []},
+                    headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/updates/{machine}/{action}")
+    async def update_action(request: Request, machine: str, action: str):
+        if request.headers.get("x-update-action") != "1":
+            raise HTTPException(403, "Missing action header")
+        if machine not in ("laptop", "agent-vm1", "agent-vm2") or action not in ("pause", "retry", "rollback"):
+            raise HTTPException(400, "Unknown update action")
+        if not (updates/"status.json").exists():
+            raise HTTPException(409, "Coordinator unavailable")
+        path = updates/("command-"+machine)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(action)
+        tmp.replace(path)
+        return Json({"queued": True})
 
     @app.get("/api/me")
     async def me(request: Request):

@@ -802,6 +802,12 @@ setup_jobs() {
 # Written by setup-agent-vm.sh; the job comes from ~/.config/agent-jobs/NAME.json.
 set -euo pipefail
 name=${1:?usage: agent-job NAME}
+gate="$HOME/.local/state/agent-updates"
+if [[ -f "$gate/enrolled" ]]; then
+  exec 9>>"$gate/jobs.lock"
+  flock -s 9
+  python3 "$gate/update_gate.py" job || exit 0
+fi
 [[ $name =~ ^[a-z0-9][a-z0-9-]*$ ]] || { echo "agent-job: invalid job name" >&2; exit 2; }
 job="$HOME/.config/agent-jobs/$name.json"
 [[ -f $job ]] || { echo "agent-job: no job $name here (setup-agent-vm.sh installs jobs)" >&2; exit 2; }
@@ -1073,4 +1079,4 @@ main() {
   echo "Log: $LOG"
 }
 
-main "$@"
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then main "$@"; fi

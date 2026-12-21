@@ -378,6 +378,10 @@ outdated ones go to `archive/`, and nothing is deleted. The job `vault-tidy` mer
 duplicates, fixes links and rewrites the index once a week:
 `AGENT_JOBS="inbox-check vault-tidy" ./setup-agent-vm.sh` in the VM.
 
+## Automatic updates
+
+See [Tested releases](docs/updates.md) for GitHub Actions, agent readiness and rollback.
+
 ## Run
 
 ### The agents

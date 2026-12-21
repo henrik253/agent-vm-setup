@@ -260,6 +260,12 @@ class Collector:
             **self._inventory,
         }
         self.sink.heartbeat(self.vm, info)
+        gate = Path.home()/".local/state/agent-updates"
+        if (gate/"enrolled").exists():
+            try:
+                (gate/"heartbeat").touch()
+            except OSError:
+                log.warning("Unable to record update heartbeat")
 
     # ------------------------------------------------------------------ forever
 
