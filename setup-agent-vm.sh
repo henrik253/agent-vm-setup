@@ -253,7 +253,11 @@ run_check() {
   local unit state
   for unit in claude codex; do
     state=$(systemctl --user is-active "agent-remote-$unit" 2>/dev/null || true)
-    if [[ $state == active ]]; then
+    # Without a login Codex exits after a few seconds, and systemd tries again every 30
+    # seconds: the state is then "active" or "activating", depending on the moment.
+    if [[ $unit == codex && $state == activ* ]] && ! codex login status >/dev/null 2>&1; then
+      printf "$fmt" "$unit" "waits for its sign-in (setup-agent-auth.sh), then connects by itself"
+    elif [[ $state == active ]]; then
       printf "$fmt" "$unit" "${c_green}running, starts with the VM${c_off}"
     elif [[ $unit == claude ]] && ! claude_full_login; then
       printf "$fmt" "$unit" "waits for a full sign-in (claude auth login, then this script again)"
