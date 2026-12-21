@@ -1,6 +1,7 @@
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Link } from "react-router";
 import { api, sessionName, type Job, type JobInVm } from "../api";
+import { MachineTag } from "../components/Machine";
 import { StatusMark, StatusPill } from "../components/Status";
 import { ago, agentName, dayTime, span } from "../format";
 import { useNow } from "../live";
@@ -76,7 +77,7 @@ function JobPanel({ job, now }: { job: Job; now: number }) {
               {job.vms.map((place) => (
                 <tr key={place.vm}>
                   <td data-label="VM">
-                    {place.vm}
+                    <MachineTag vm={place.vm} />
                     {!place.online && <span className="table__sub">not reporting; last known state</span>}
                   </td>
                   <td data-label="Next run">
@@ -112,7 +113,7 @@ function JobPanel({ job, now }: { job: Job; now: number }) {
               <span className="catalog__run">
                 <StatusPill status={run.status} now={now} />
                 <span className="table__sub">
-                  {run.vm} · {ago(run.started_at ?? run.last_event_at, now)}
+                  <MachineTag vm={run.vm} /> · {ago(run.started_at ?? run.last_event_at, now)}
                 </span>
               </span>
               <Link to={`/sessions/${encodeURIComponent(run._id)}`}>{run.last_message || sessionName(run)}</Link>
@@ -153,7 +154,7 @@ export function Jobs() {
           <ul>
             {data.unlisted.map((job) => (
               <li key={`${job.vm}|${job.name}`}>
-                <code>{job.name}</code> on {job.vm}
+                <code>{job.name}</code> on <MachineTag vm={job.vm} />
               </li>
             ))}
           </ul>

@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { NavLink } from "react-router";
 import { api, type Record_ } from "../api";
 import { useParam } from "../components/Filters";
+import { MachineTag } from "../components/Machine";
 import { when } from "../format";
 import { useNow } from "../live";
 
@@ -98,7 +99,7 @@ export function Worklog() {
                 <td data-label="When" className="nowrap">{when(entry.ts, now)}</td>
                 <td data-label="Agent">
                   {text(entry.agent)}
-                  <span className="table__sub">{text(entry.vm)}</span>
+                  <span className="table__sub"><MachineTag vm={text(entry.vm)} /></span>
                 </td>
                 <td data-label="Project">{text(entry.project)}</td>
                 <td data-label="What was done">
@@ -158,7 +159,7 @@ export function Claims() {
                 </td>
                 <td data-label="By">
                   {text(claim.agent)}
-                  <span className="table__sub">{text(claim.vm)}</span>
+                  <span className="table__sub"><MachineTag vm={text(claim.vm)} /></span>
                 </td>
                 <td data-label="Since" className="nowrap">{when(claim.ts, now)}</td>
               </tr>

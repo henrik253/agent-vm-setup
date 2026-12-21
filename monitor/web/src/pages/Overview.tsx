@@ -1,6 +1,7 @@
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Link } from "react-router";
 import { api, sessionName, type AgentOverview, type Session, type VmOverview } from "../api";
+import { ByMachine, useMachines, VmIcon, vmSize, vmStyle, whereRuns } from "../components/Machine";
 import { Screen } from "../components/Screen";
 import { Spark } from "../components/Spark";
 import { StatusMark, StatusPill } from "../components/Status";
@@ -85,10 +86,18 @@ function AgentBlock({ agent, vm, now }: { agent: AgentOverview; vm: VmOverview; 
 
 function VmPanel({ vm, now }: { vm: VmOverview; now: number }) {
   const memory = vm.mem?.total_mb && vm.mem.available_mb !== undefined ? Math.round((1 - vm.mem.available_mb / vm.mem.total_mb) * 100) : null;
+  const machines = useMachines().data;
+  const placed = machines?.vms.find((entry) => entry.vm === vm.vm);
   return (
-    <article className="vm">
+    <article className="vm vm-box" style={vmStyle(vm.vm)}>
       <header className="vm__head">
-        <h2>{vm.vm}</h2>
+        <h2>
+          <VmIcon /> {vm.vm}
+        </h2>
+        <p className="vm__where">
+          {whereRuns(placed, machines)}
+          {vmSize(placed) && `, ${vmSize(placed)}`}
+        </p>
         {vm.online ? (
           <ul className="facts">
             {vm.load?.[0] !== undefined && <li>load {vm.load[0].toFixed(2)}</li>}
@@ -160,9 +169,7 @@ export function Overview() {
         <h1>{headline(vms)}</h1>
         <p>Each state is an estimate, read from the agent's log and the VM's process list.</p>
       </header>
-      {vms.map((vm) => (
-        <VmPanel key={vm.vm} vm={vm} now={now} />
-      ))}
+      <ByMachine vms={vms} render={(group) => group.map((vm) => <VmPanel key={vm.vm} vm={vm} now={now} />)} />
     </>
   );
 }

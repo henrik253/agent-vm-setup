@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link, useParams } from "react-router";
 import { api, ApiError, fresh, sessionName } from "../api";
+import { MachineTag } from "../components/Machine";
 import { StatusPill } from "../components/Status";
 import { Transcript } from "../components/Transcript";
 import { ago, agentName, dayTime, plural, tokens } from "../format";
@@ -48,7 +49,7 @@ export function SessionPage() {
           <div>
             <dt>Agent</dt>
             <dd>
-              {agentName(session.agent)} on {session.vm}
+              {agentName(session.agent)} on <MachineTag vm={session.vm} />
               {session.subagent?.type ? `, subagent of type ${session.subagent.type}` : ""}
             </dd>
           </div>

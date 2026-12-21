@@ -472,7 +472,8 @@ On the host, as admin:
 Open `http://<host address>:8080` from a device in your network, or
 `https://<host>.<tailnet>.ts.net` over Tailscale, and sign in with the dashboard's
 password. It shows Claude Code and Codex. For Antigravity it only shows whether it
-runs. The pages Tools and Jobs list the catalogs, which VM has what, how often each tool
+runs. The page Architecture draws the machines, the VMs, the agents in
+them and the databases they share, from live data. The pages Tools and Jobs list the catalogs, which VM has what, how often each tool
 was called, and every run of a job.
 
 ### Check and update

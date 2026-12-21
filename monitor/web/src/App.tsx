@@ -5,6 +5,7 @@ import { NavLink, Route, Routes } from "react-router";
 import { api, whenSignedOut } from "./api";
 import { StatusMark } from "./components/Status";
 import { useLiveConnection, type LiveState } from "./live";
+import { Architecture } from "./pages/Architecture";
 import { Feed } from "./pages/Feed";
 import { Jobs } from "./pages/Jobs";
 import { Login } from "./pages/Login";
@@ -23,6 +24,7 @@ const PAGES = [
   { to: "/sessions", label: "Sessions" },
   { to: "/usage", label: "Usage" },
   { to: "/screens", label: "Screens" },
+  { to: "/architecture", label: "Architecture" },
   { to: "/tools", label: "Tools" },
   { to: "/jobs", label: "Jobs" },
   { to: "/updates", label: "Updates" },
@@ -95,6 +97,7 @@ function Shell() {
           <Route path="/usage" element={<UsagePage />} />
           <Route path="/screens" element={<Screens />} />
           <Route path="/screens/:vm" element={<Screens />} />
+          <Route path="/architecture" element={<Architecture />} />
           <Route path="/tools" element={<Tools />} />
           <Route path="/jobs" element={<Jobs />} />
           <Route path="/updates" element={<Updates />} />

@@ -3,6 +3,7 @@ import "@fontsource/commit-mono/400.css";
 import "@fontsource/commit-mono/700.css";
 import "./tokens.css";
 import "./app.css";
+import "./machines.css";
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { StrictMode } from "react";

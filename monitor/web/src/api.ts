@@ -192,6 +192,38 @@ export interface Jobs {
   reporting: string[];
 }
 
+export interface Host {
+  name: string;
+  model: string | null;
+  os: string;
+  cpu: string | null;
+  cpus: number | null;
+  load: number[] | null;
+  mem: { total_mb?: number | null; available_mb?: number | null };
+  laptop: boolean;
+}
+
+export interface PlacedVm {
+  vm: string;
+  domain: string | null;
+  /** "host": a VM on the machine of the dashboard; "separate": on some other machine. */
+  on: "host" | "separate" | "unknown";
+  /** Whether a collector in it reports to the database. */
+  reports: boolean;
+  state: string;
+  cpus: number | null;
+  memory_mb: number | null;
+}
+
+export interface Machines {
+  now: string;
+  host: Host;
+  problem: string | null;
+  vms: PlacedVm[];
+  mongodb: string | null;
+  databases: { name: string; collections: { name: string; count: number }[] }[];
+}
+
 export type Record_ = { _id: string; ts?: string; vm?: string; agent?: string; [field: string]: unknown };
 
 export class ApiError extends Error {
@@ -274,6 +306,7 @@ export const api = {
       `/api/usage/sessions${query(params)}`,
     ),
 
+  machines: () => call<Machines>("/api/machines"),
   tools: () => call<Tools>("/api/tools"),
   jobs: () => call<Jobs>("/api/jobs"),
 

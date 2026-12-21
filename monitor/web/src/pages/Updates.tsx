@@ -1,4 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
+import { MachineTag } from "../components/Machine";
 import { useEffect, useRef, useState } from "react";
 
 type Machine = { installed?: string; previous?: string; status: string; paused?: boolean; updated?: number };
@@ -40,7 +41,7 @@ export function Updates() {
     <p>{isError ? "Reconnecting…" : data?.error || data?.title || "Waiting for the coordinator"} {revision(data?.available)}</p>
     <p role="status">{message}</p>
     {Object.entries(data?.machines ?? {}).map(([name,m]) => <section key={name} className="panel catalog">
-      <h2>{name} · {revision(m.installed)}</h2>
+      <h2>{name === "laptop" ? name : <MachineTag vm={name} />} · {revision(m.installed)}</h2>
       <p>{m.paused && "Paused · "}{m.status}</p>
       {m.updated && <p>Last installed {new Date(m.updated*1000).toLocaleString()}</p>}
       <button className="quiet-button" onClick={()=>queue(name,"pause")}>Pause</button>

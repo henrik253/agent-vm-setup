@@ -1,0 +1,301 @@
+/* Machines: the frame of a computer around its VMs, the frame and colour of a VM, and the
+   diagram on the Architecture page. --machine is the VM's colour, set on the element. */
+
+.machine-icon {
+  flex: none;
+}
+
+.host {
+  margin-top: 1.25rem;
+  padding: 0 1rem 1rem;
+  border: 2px solid var(--ink-3);
+  border-radius: calc(var(--radius-l) + 4px);
+  background: var(--surface-2);
+}
+
+.host__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.625rem;
+  padding: 0.75rem 0.25rem 0;
+}
+
+/* A line that passes behind the text would make it hard to read. */
+.arch .host__head {
+  position: relative;
+  z-index: 2;
+  background: var(--surface-2);
+}
+
+.host__head strong {
+  margin-right: 0.625rem;
+  font-size: var(--t-lead);
+  font-weight: 650;
+}
+
+.host > .vm,
+.host > .screens {
+  margin-top: 0.875rem;
+}
+
+.vm-box {
+  border: 2px solid var(--machine);
+  border-radius: var(--radius-l);
+  background: var(--surface);
+}
+
+.vm-box h2 .machine-icon,
+.vm-box .screens__name .machine-icon,
+.machine-tag .machine-icon {
+  color: var(--machine);
+}
+
+.vm-box h2 {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.vm__where {
+  color: var(--ink-2);
+  font-size: var(--t-small);
+}
+
+.vm-box--screen {
+  display: block;
+  padding: 0.5rem;
+}
+
+.vm-box--screen .screens__name {
+  padding: 0 0.25rem;
+}
+
+.screens__agents {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.125rem 1.125rem;
+  padding: 0.25rem;
+  color: var(--ink-2);
+  font-size: var(--t-small);
+}
+
+.screens__agents > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+}
+
+.machine-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3125rem;
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+
+.machine-tag .machine-icon {
+  width: 0.75rem;
+  height: 0.75rem;
+}
+
+/* ------------------------------------------------------------------ architecture */
+
+.arch {
+  position: relative;
+  isolation: isolate;
+}
+
+.arch h3 {
+  color: var(--ink-2);
+  font-size: var(--t-small);
+  font-weight: 500;
+}
+
+.arch__info {
+  min-height: 8.25rem;
+}
+
+.arch__info h2 {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.75rem;
+}
+
+/* Above the host's background and below every box. */
+.arch__wires {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.arch__wires > path {
+  fill: none;
+  stroke: var(--machine, var(--ink-3));
+  stroke-width: 2;
+  stroke-linejoin: round;
+}
+
+.arch__wires > path[data-dim] {
+  opacity: 0.15;
+}
+
+.arch__net {
+  margin-top: 1.25rem;
+  padding: 0.75rem 1rem 1rem;
+  border: 2px dashed var(--rule);
+  border-radius: calc(var(--radius-l) + 4px);
+}
+
+.arch__vms {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 24rem), 1fr));
+  gap: 1rem;
+  margin-top: 0.875rem;
+}
+
+.arch__vm {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  padding: 0.875rem 1rem 1rem;
+}
+
+.arch__vm h2 {
+  font-size: var(--t-lead);
+  font-weight: 600;
+}
+
+.arch__vm-head p {
+  color: var(--ink-2);
+  font-size: var(--t-small);
+}
+
+.arch__vm h3 {
+  margin-top: 0.875rem;
+}
+
+/* Ends every card with the same row, so the lines leave at one height. */
+.arch__vm .arch__out {
+  margin-top: auto;
+  padding-top: 0.875rem;
+}
+
+.arch__parts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 9.5rem), 1fr));
+  gap: 0.625rem;
+  margin-top: 0.375rem;
+}
+
+.part {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  gap: 0.125rem;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-m);
+  background: var(--surface);
+  text-align: left;
+}
+
+.part:hover {
+  border-color: var(--ink-3);
+}
+
+.part[aria-pressed="true"] {
+  border-color: var(--ink);
+  box-shadow: 0 0 0 1px var(--ink);
+}
+
+.part strong {
+  font-weight: 600;
+}
+
+.part > span {
+  color: var(--ink-2);
+  font-size: var(--t-small);
+}
+
+.part .part__state {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+}
+
+.part .part__tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 0.75rem;
+}
+
+.part .part__fine {
+  font-variant-numeric: tabular-nums;
+}
+
+.arch__shared {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 1fr);
+  gap: 3.5rem;
+  align-items: center;
+  margin-top: 5.5rem;
+}
+
+.arch__mongo {
+  position: relative;
+  padding: 0.75rem 1rem 1rem;
+  border: 1px solid var(--ink-3);
+  border-radius: var(--radius-l);
+  background: var(--page);
+}
+
+.arch__mongo .arch__parts {
+  margin-top: 0;
+}
+
+.arch__mongo h3 {
+  margin-top: 0.625rem;
+}
+
+.arch__you {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 1fr);
+  gap: 3.5rem;
+  margin-top: 2.75rem;
+  padding: 0 1.125rem;
+}
+
+.arch__you .part {
+  grid-column: 2;
+}
+
+@media (max-width: 46rem) {
+  /* Boxes stand in one column here, and lines would cross them. The boxes say it in words. */
+  .arch__wires {
+    display: none;
+  }
+
+  .host {
+    padding: 0 0.625rem 0.625rem;
+  }
+
+  .arch__shared,
+  .arch__you {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 1rem;
+    margin-top: 1rem;
+    padding: 0;
+  }
+
+  .arch__you .part {
+    grid-column: 1;
+  }
+}

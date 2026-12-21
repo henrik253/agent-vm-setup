@@ -1,6 +1,7 @@
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Link } from "react-router";
 import { api, type Tool, type Tools as ToolsData } from "../api";
+import { MachineTag } from "../components/Machine";
 import { StatusMark } from "../components/Status";
 import { ago, agentName, plural, whole } from "../format";
 import { useNow } from "../live";
@@ -77,7 +78,7 @@ function ToolPanel({ tool, vms, now }: { tool: Tool; vms: string[]; now: number 
                 const last = rows.map((row) => row.last).sort().pop();
                 return (
                   <tr key={vm}>
-                    <td data-label="VM">{vm}</td>
+                    <td data-label="VM"><MachineTag vm={vm} /></td>
                     <td data-label="Installed for">
                       {open.length > 0 ? (
                         <span className="catalog__state">
@@ -110,7 +111,7 @@ function ToolPanel({ tool, vms, now }: { tool: Tool; vms: string[]; now: number 
             {tool.recent.map((call) => (
               <li key={call._id}>
                 <span className="table__sub">
-                  {ago(call.ts, now)} · {agentName(call.agent)} on {call.vm}
+                  {ago(call.ts, now)} · {agentName(call.agent)} on <MachineTag vm={call.vm} />
                 </span>
                 <Link to={`/sessions/${encodeURIComponent(call.session)}`}>{call.summary || tool.name}</Link>
               </li>

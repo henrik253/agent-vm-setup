@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { Link } from "react-router";
 import { api, fresh, sessionName, type Session } from "../api";
 import { Pick, useParam, WhereFilters } from "../components/Filters";
+import { MachineTag } from "../components/Machine";
 import { StatusPill } from "../components/Status";
 import { ago, agentName, plural, shortPath, tokens } from "../format";
 import { useNow } from "../live";
@@ -110,7 +111,7 @@ export function Sessions() {
                 </td>
                 <td data-label="Agent">
                   {agentName(session.agent)}
-                  <span className="table__sub">{session.vm}</span>
+                  <span className="table__sub"><MachineTag vm={session.vm} /></span>
                 </td>
                 <td data-label="Last step">{ago(session.last_event_at, now)}</td>
                 <td data-label="Tokens" className="num" title="Without what was read from the cache">

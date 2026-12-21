@@ -24,6 +24,7 @@ from . import status as st
 from . import usage as us
 from .config import Settings, is_blocked
 from .db import Database
+from .machines import Machines, host_facts, place
 from .screens import ScreenError, Screens
 from .stream import Broadcaster
 
@@ -134,6 +135,7 @@ def session_view(session: dict, status: dict | None = None, **extra) -> dict:
 
 def create_app(settings: Settings, database: Database | None = None, screens: Screens | None = None) -> FastAPI:
     db = database or Database(settings.db_uri, settings.monitor_db, settings.agents_db)
+    machines = Machines(settings.libvirt_uri)
     screens = screens or Screens(settings.libvirt_uri, settings.vm_domains, settings.screenshot_command)
     broadcaster = Broadcaster()
     limiter = auth.LoginLimiter()
@@ -317,6 +319,23 @@ def create_app(settings: Settings, database: Database | None = None, screens: Sc
                            "limits": vm.get("limits") or {}, "agents": agents})
         return {"now": now, "live": broadcaster.following, "vms": result}
 
+    # ------------------------------------------------------------------ machines
+
+    @app.get("/api/machines")
+    async def machines_list():
+        """The host, its VMs, and what the shared MongoDB on it holds."""
+        reporting = [vm["_id"] for vm in await db.vms.find({}, {"_id": 1}).to_list(500)]
+        domains, problem = await machines.domains()
+        databases = []
+        for database in (db.agents, db.monitor):
+            names = sorted(name for name in await database.list_collection_names() if not name.startswith("system."))
+            counts = await asyncio.gather(*(database[name].estimated_document_count() for name in names))
+            databases.append({"name": database.name,
+                              "collections": [{"name": n, "count": c} for n, c in zip(names, counts)]})
+        return {"now": utcnow(), "host": await asyncio.to_thread(host_facts), "problem": problem,
+                "vms": place(reporting, domains, settings.vm_domains),
+                "mongodb": (await db.client.server_info()).get("version"), "databases": databases}
+
     # ------------------------------------------------------------------ sessions
 
     @app.get("/api/sessions")
@@ -456,7 +475,8 @@ def create_app(settings: Settings, database: Database | None = None, screens: Sc
             query["ts"] = {"$lt": parse_time(before, now)}
         limit = bounded(limit, 1, 1000)
         found = await db.worklog.find(query).sort("ts", -1).limit(limit).to_list(limit)
-        return {"entries": found, "more": len(found) == limit}
+        # Json, not a plain dict: the agents' documents hold ObjectIds, which FastAPI cannot encode.
+        return Json({"entries": found, "more": len(found) == limit})
 
     @app.get("/api/claims")
     async def claims(q: str = "", limit: int = 500):
@@ -466,7 +486,7 @@ def create_app(settings: Settings, database: Database | None = None, screens: Sc
             query["$or"] = [{field: pattern} for field in ("_id", "agent", "vm")]
         limit = bounded(limit, 1, 1000)
         found = await db.claims.find(query).sort("ts", -1).limit(limit).to_list(limit)
-        return {"claims": found, "more": len(found) == limit}
+        return Json({"claims": found, "more": len(found) == limit})
 
     # ------------------------------------------------------------------ tools and jobs
 

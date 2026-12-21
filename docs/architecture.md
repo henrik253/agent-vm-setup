@@ -72,6 +72,10 @@ what the agents write anyway and puts it in the database `agents_monitor`.
 | Worklog | The agents' own notes in the database `agents` (`worklog`, `claims`) |
 | Tools | The catalog `tools/registry.json`, which VM has each tool (the collector reads `~/.claude.json` and `~/.codex/config.toml`), and the tool calls in the logs |
 | Jobs | The catalog `jobs/registry.json`, the timers' state (the collector asks systemd), and each run's session (it runs in `~/agent-jobs/NAME`) |
+| Architecture | Everything above, plus the host's own `/proc` and `/etc/os-release`, `virsh domstats` for the VMs on it, and the databases' collections |
+
+Every page shows which machine an agent runs on. A VM that libvirt on the host does not
+know is shown as a machine of its own, so agents elsewhere need no extra setting.
 
 ## Rules that keep it safe
 

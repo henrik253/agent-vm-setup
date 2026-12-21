@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router";
 import { api, sessionName, type Limit, type UsageValues } from "../api";
 import { Pick, useParam, WhereFilters } from "../components/Filters";
+import { MachineTag } from "../components/Machine";
 import { bucketLabel, UsageChart, type ChartPoint, type ChartSeries } from "../components/UsageChart";
 import { ago, agentName, day, dayTime, span, timeZone, tokens, whole } from "../format";
 import { useNow } from "../live";
@@ -338,7 +339,7 @@ export function UsagePage() {
                       </td>
                       <td data-label="Agent">
                         {agentName(row.agent)}
-                        <span className="table__sub">{row.vm}</span>
+                        <span className="table__sub"><MachineTag vm={row.vm} /></span>
                       </td>
                       <td data-label="Tokens" className="num">{tokens(row.fresh + (withCache ? row.cache_read : 0))}</td>
                       <td data-label="Output" className="num">{tokens(row.output)}</td>

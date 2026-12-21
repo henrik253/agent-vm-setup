@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router";
 import { api, sessionName, type Kind, type Label, type Step } from "../api";
 import { KIND_NAMES, KindMark, useParam, WhereFilters } from "../components/Filters";
+import { MachineTag } from "../components/Machine";
 import { agentName, plain, when } from "../format";
 import { useLive, useNow } from "../live";
 import { useOverview } from "./Overview";
@@ -128,7 +129,7 @@ export function Feed() {
             <li key={step._id} className="feed__row" data-kind={step.kind}>
               <time dateTime={step.ts}>{when(step.ts, now)}</time>
               <span className="feed__who">
-                {agentName(step.agent)} <span>{step.vm}</span>
+                {agentName(step.agent)} <MachineTag vm={step.vm} />
               </span>
               <span className="feed__what" title={KIND_NAMES[step.kind]}>
                 <KindMark kind={step.kind} />

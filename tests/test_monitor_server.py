@@ -21,7 +21,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "monitor" / "server"))
 
-from agent_monitor import auth, config, status, usage  # noqa: E402
+from agent_monitor import auth, config, machines, status, usage  # noqa: E402
 
 try:
     from agent_monitor.app import create_app
@@ -232,6 +232,48 @@ class StatusTests(unittest.TestCase):
         self.assertFalse(status.vm_online(None, NOW))
 
 
+class MachineTests(unittest.TestCase):
+    STATS = ("Domain: 'vm1'\n  state.state=1\n  state.reason=1\n  balloon.current=1048576\n  balloon.maximum=2621440\n"
+             "  vcpu.current=2\n  vcpu.0.state=1\n  vcpu.0.halted=no\n\nDomain: 'spare'\n  state.state=5\n  vcpu.current=4\n")
+
+    def test_the_vms_are_read_from_virsh(self):
+        self.assertEqual(machines.parse_domstats(self.STATS), {
+            "vm1": {"state": "running", "cpus": 2, "memory_mb": 2560},
+            "spare": {"state": "off", "cpus": 4, "memory_mb": None}})
+        self.assertEqual(machines.parse_domstats(""), {})
+
+    def test_each_vm_is_placed_on_its_machine(self):
+        placed = {vm["vm"]: vm for vm in machines.place(
+            ["agent-vm1", "server"], machines.parse_domstats(self.STATS), {"agent-vm1": "vm1"})}
+        self.assertEqual({name: (vm["on"], vm["reports"]) for name, vm in placed.items()},
+                         {"agent-vm1": ("host", True), "spare": ("host", False), "server": ("separate", True)})
+        self.assertEqual((placed["agent-vm1"]["domain"], placed["agent-vm1"]["cpus"]), ("vm1", 2))
+
+    def test_without_libvirt_only_the_configured_vms_are_placed(self):
+        placed = machines.place(["agent-vm1", "other"], None, {"agent-vm1": "vm1"})
+        self.assertEqual([(vm["vm"], vm["on"]) for vm in placed], [("agent-vm1", "host"), ("other", "unknown")])
+
+    def test_a_host_that_tells_nothing_still_has_a_name(self):
+        with tempfile.TemporaryDirectory() as empty:
+            facts = machines.host_facts(Path(empty))
+        self.assertTrue(facts["name"])
+        self.assertEqual((facts["model"], facts["load"], facts["laptop"]), (None, None, False))
+
+    def test_the_host_is_described_by_its_own_files(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for path, text in {"etc/os-release": 'PRETTY_NAME="Ubuntu 26.04 LTS"\n', "proc/loadavg": "0.50 0.40 0.30 1/2 3\n",
+                               "proc/meminfo": "MemTotal: 2048 kB\nMemAvailable: 1024 kB\n",
+                               "sys/class/dmi/id/product_name": "20KN", "sys/class/dmi/id/product_version": "ThinkPad E480",
+                               "sys/class/power_supply/BAT0/type": "Battery"}.items():
+                (root / path).parent.mkdir(parents=True, exist_ok=True)
+                (root / path).write_text(text)
+            facts = machines.host_facts(root)
+        self.assertEqual((facts["model"], facts["os"], facts["load"], facts["laptop"]),
+                         ("ThinkPad E480", "Ubuntu 26.04 LTS", [0.5, 0.4, 0.3], True))
+        self.assertEqual(facts["mem"], {"total_mb": 2, "available_mb": 1})
+
+
 class AliveTests(unittest.TestCase):
     def session(self, sid, agent="claude-code", cwd="/work/a", seconds=10, parent=None):
         return {"_id": sid, "agent": agent, "cwd": cwd, "last_event_at": ago(seconds), "parent": parent}
@@ -426,7 +468,7 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(status_code, 403)
 
     def test_the_api_asks_for_the_login(self):
-        for path in ("/api/overview", "/api/sessions", "/api/events", "/api/usage", "/api/worklog", "/api/claims", "/api/tools", "/api/jobs",
+        for path in ("/api/overview", "/api/sessions", "/api/events", "/api/usage", "/api/worklog", "/api/claims", "/api/tools", "/api/jobs", "/api/machines",
                      "/api/stream", "/api/vms/agent-vm1/screen.jpg", "/api/anything"):
             status_code, _, body = self.call("GET", path)
             self.assertEqual((status_code, json.loads(body)), (401, {"error": "login required"}), path)
