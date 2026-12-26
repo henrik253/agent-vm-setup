@@ -373,7 +373,8 @@ create repos, create it on the host first: `gh repo create agent-vm1-vault --pri
 
 The agents use the vault through the tool `agent-vault` (search, read, write, log,
 archive, check), which `setup-agent-vm.sh` installs. Notes sit in `how-to/`, `sites/`,
-`projects/`, `decisions/` and `notes/`, each with a header (summary, tags, date);
+`projects/`, `decisions/`, `notes/` and `thoughts/` (opinions), each with a header
+(summary, ask: the words that should find the note, tags, date);
 outdated ones go to `archive/`, and nothing is deleted. The job `vault-tidy` merges
 duplicates, fixes links and rewrites the index once a week:
 `AGENT_JOBS="inbox-check vault-tidy" ./setup-agent-vm.sh` in the VM.

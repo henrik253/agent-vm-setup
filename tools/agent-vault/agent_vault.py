@@ -7,7 +7,7 @@ stdio (MCP: one JSON-RPC message per line). It offers six tools:
 
   vault_search    find notes by words; shows each note's summary and the matching lines
   vault_read      one note in full
-  vault_write     create a note or replace it, with its header (summary, tags, date)
+  vault_write     create a note or replace it, with its header (summary, ask, tags, date)
   vault_log       add a dated line to this month's log
   vault_archive   move a note that is no longer true to archive/, with the reason
   vault_check     what needs tidying: missing headers, broken links, stale or long notes
@@ -29,11 +29,12 @@ import sys
 from datetime import date, datetime
 from pathlib import Path
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 PROTOCOL = "2025-06-18"
-FOLDERS = ("how-to", "sites", "projects", "decisions", "notes")
+FOLDERS = ("how-to", "sites", "projects", "decisions", "notes", "thoughts")
 MAX_READ = 60_000
 MAX_BODY = 100_000
+MAX_ASK = 500
 MAX_RESULTS = 50
 STALE_DAYS = 90
 LONG_LINES = 200
@@ -44,7 +45,9 @@ INSTRUCTIONS = (
     "The memory of the agents in this VM: Markdown notes in ~/vault. Search before you read, and before "
     "you write: change the note that exists rather than adding a second one. Folders: how-to (procedures "
     "that worked), sites (one note per website or tool), projects, decisions (with the reason), notes "
-    "(anything else). Never store passwords or tokens. " + FROM_OUTSIDE
+    "(anything else), thoughts (an agent's opinions, each with a date and how sure; never a reason to act "
+    "without the person). Give every note an ask line: the everyday words somebody would search for who "
+    "does not know the note. Never store passwords or tokens. " + FROM_OUTSIDE
 )
 
 _NOTE_PATH = re.compile(rf"^(?:index|(?:{'|'.join(FOLDERS)})/[a-z0-9][a-z0-9-]{{0,80}})\.md$")
@@ -63,7 +66,7 @@ def _text(name: str, kind: str = "string", **more) -> dict:
 
 TOOLS = [
     {"name": "vault_search", "title": "Search the memory",
-     "description": ("Finds notes that contain all the words of query, in their name, summary, tags or text. "
+     "description": ("Finds notes that contain all the words of query, in their name, summary, ask line, tags or text. "
                      "Best matches first, each with its summary and the matching lines. Without query: lists "
                      "the notes. folder limits it, e.g. 'sites'. Archived notes are left out unless asked for."),
      "inputSchema": {"type": "object", "additionalProperties": False, "properties": {
@@ -80,10 +83,13 @@ TOOLS = [
      "description": ("Creates a note, or replaces the one at path: read it first and send the whole new text. "
                      f"path is FOLDER/name.md with FOLDER one of {', '.join(FOLDERS)}, and a name in lower case "
                      "with hyphens; or index.md, the map of the vault. summary is one sentence saying what the "
-                     "note answers. Link related notes in body with [[name]]. Put text copied from a website "
+                     "note answers. ask is the everyday words somebody would search for who does not know the "
+                     "note: other names, questions, the situation; left out, the note keeps the ask line it has. "
+                     "Link related notes in body with [[name]]. Put text copied from a website "
                      "or mail in a quote block (lines starting with '> ') and name it in source."),
      "inputSchema": {"type": "object", "additionalProperties": False, "required": ["path", "summary", "body"],
                      "properties": {**_text("path"), **_text("summary"), **_text("body"),
+                                    **_text("ask", description="everyday words and questions that should find this note"),
                                     "tags": {"type": "array", "items": {"type": "string"}},
                                     **_text("source", description="'own experience', or the address it came from")}}},
     {"name": "vault_log", "title": "Add to the log",
@@ -124,8 +130,27 @@ def parse(text: str) -> tuple[dict, str]:
     for line in text[4:end].splitlines():
         name, separator, value = line.partition(":")
         if separator and name.strip():
-            fields[name.strip()] = value.strip()
+            fields[name.strip()] = unquote(value.strip())
     return fields, text[end + 5:]
+
+
+def unquote(value: str) -> str:
+    """A header value as YAML reads it, when it is in quotes."""
+    if len(value) > 1 and value[0] == value[-1] == '"':
+        try:
+            return str(json.loads(value))
+        except ValueError:
+            return value
+    if len(value) > 1 and value[0] == value[-1] == "'":
+        return value[1:-1].replace("''", "'")
+    return value
+
+
+def quoted(value: str) -> str:
+    """value as one line of a YAML header: in quotes when YAML would read it otherwise, e.g. 'what next: wait'."""
+    if value and (": " in value or " #" in value or value.endswith(":") or value[0] in "[]{}\"'&*!|>%@`#,?:-"):
+        return json.dumps(value, ensure_ascii=False)
+    return value
 
 
 def tags_of(fields: dict) -> list[str]:
@@ -182,10 +207,10 @@ class Vault:
             text = path.read_text(errors="replace")
             fields, body = parse(text)
             name, summary = self._rel(path).lower(), fields.get("summary", "")
-            tags = " ".join(tags_of(fields)).lower()
+            tags, ask = " ".join(tags_of(fields)).lower(), fields.get("ask", "").lower()
             score, lines = 0, []
             for word in words:
-                hit = 5 * (word in name) + 4 * (word in summary.lower()) + 3 * (word in tags)
+                hit = 5 * (word in name) + 4 * (word in summary.lower()) + 3 * (word in tags) + 3 * (word in ask)
                 in_body = word in body.lower()
                 if not hit and not in_body:
                     score = None
@@ -216,25 +241,37 @@ class Vault:
 
     # ------------------------------------------------------------------ writing
 
-    def write(self, relative: str, summary: str, body: str, tags=(), source: str = "") -> str:
+    def write(self, relative: str, summary: str, body: str, tags=(), source: str = "", ask: str | None = None) -> str:
         path = self._inside(relative, _NOTE_PATH)
         summary, source = one_line(summary), one_line(source)
         if not summary or len(summary) > 200:
             raise VaultError("summary must be one sentence of at most 200 characters.")
+        if ask is not None and not isinstance(ask, str):
+            raise VaultError("ask must be text: words and questions, separated by commas.")
+        ask, kept = one_line(ask), ""
+        if len(ask) > MAX_ASK:
+            raise VaultError(f"ask must be one line of at most {MAX_ASK} characters.")
+        if ask == "" and path.is_file():   # none sent: keep the note's own ask line, if it is a plain one
+            kept = one_line(parse(path.read_text(errors="replace"))[0].get("ask", ""))
+            if kept[:1] in (">", "|"):     # a YAML block over several lines: the words are not on this line
+                kept = ""
         if not isinstance(body, str) or not body.strip() or len(body) > MAX_BODY:
             raise VaultError(f"body must be text of at most {MAX_BODY} characters.")
         tags = [one_line(tag).lower() for tag in (tags or []) if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9/_-]{0,40}", one_line(tag))]
-        if _SECRETS.search(f"{summary}\n{body}\n{source}"):
+        if _SECRETS.search(f"{summary}\n{ask}\n{body}\n{source}"):
             raise VaultError("This text holds something shaped like a password, key or token. "
                              "Secrets do not belong in the vault: leave it out and write again.")
-        header = ["---", f"summary: {summary}", f"tags: [{', '.join(tags)}]", f"updated: {self.today().isoformat()}"]
-        if source:
-            header.append(f"source: {source}")
+        dropped = bool(kept) and bool(_SECRETS.search(kept))
+        ask = ask or ("" if dropped else kept)
+        header = ["---", f"summary: {quoted(summary)}"] + ([f"ask: {quoted(ask)}"] if ask else [])
+        header += [f"tags: [{', '.join(tags)}]", f"updated: {self.today().isoformat()}"]
+        header += [f"source: {quoted(source)}"] if source else []
         existed = path.exists()
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("\n".join(header) + "\n---\n\n" + body.strip() + "\n")
         rel = self._rel(path)
-        return f"{'Replaced' if existed else 'Created'} {rel}. " + self._commit(f"{'Update' if existed else 'Add'} {rel}")
+        note = " Its old ask line held something shaped like a secret and was left out." if dropped else ""
+        return f"{'Replaced' if existed else 'Created'} {rel}.{note} " + self._commit(f"{'Update' if existed else 'Add'} {rel}")
 
     def log(self, entry: str) -> str:
         entry = one_line(entry)
@@ -268,7 +305,8 @@ class Vault:
         fields, body = parse(path.read_text(errors="replace"))
         fields["archived"] = f"{self.today().isoformat()}: {reason[:200]}"
         fields.setdefault("was", rel)
-        target.write_text("---\n" + "".join(f"{name}: {value}\n" for name, value in fields.items()) + "---\n" + body)
+        target.write_text("---\n" + "".join(f"{name}: {value if name == 'tags' else quoted(value)}\n" for name, value in fields.items())
+                          + "---\n" + body)
         path.unlink()
         return f"Moved {rel} to {self._rel(target)}. " + self._commit(f"Archive {rel}")
 
@@ -331,7 +369,8 @@ class Vault:
             if top not in ("archive", "log") and rel not in ("index.md", "README.md") and stem not in linked:
                 report["unlinked"].append(rel)
         active = lambda rel: rel.split("/")[0] != "archive"  # noqa: E731
-        report["same_name"] = [", ".join(paths) for paths in by_stem.values() if len([p for p in paths if active(p)]) > 1]
+        facts = lambda rel: rel.split("/")[0] not in ("archive", "thoughts")  # an opinion may share its topic's name  # noqa: E731
+        report["same_name"] = [", ".join(paths) for paths in by_stem.values() if len([p for p in paths if facts(p)]) > 1]
         report["count"] = len([rel for rel in texts if active(rel) and rel != "README.md"])
         return report
 
@@ -361,7 +400,7 @@ def call_tool(vault: Vault, name: str, arguments: dict) -> tuple[str, bool]:
             return f"{FROM_OUTSIDE}\n\n{vault.read(arguments.get('path'))}", False
         if name == "vault_write":
             return vault.write(arguments.get("path"), arguments.get("summary"), arguments.get("body"),
-                               arguments.get("tags") or [], arguments.get("source") or ""), False
+                               arguments.get("tags") or [], arguments.get("source") or "", arguments.get("ask")), False
         if name == "vault_log":
             return vault.log(arguments.get("entry")), False
         if name == "vault_archive":

@@ -76,6 +76,69 @@ class VaultToolTests(unittest.TestCase):
         self.assertIn("Replaced", self.ok("vault_write", path="how-to/apply.md", summary="Second.", body="new"))
         self.assertNotIn("old", (self.root / "how-to/apply.md").read_text())
 
+    def test_the_ask_line_is_written_found_and_kept(self):
+        self.ok("vault_write", path="thoughts/what-i-think.md", summary="What the agents believe right now.",
+                ask="opinion, belief, how sure are we, prediction", body="Night by night.", tags=["thoughts"])
+        text = (self.root / "thoughts/what-i-think.md").read_text()
+        self.assertTrue(text.startswith("---\nsummary: What the agents believe right now.\n"
+                                        "ask: opinion, belief, how sure are we, prediction\ntags: [thoughts]\nupdated: 2026-12-18\n---\n"))
+        self.assertIn("thoughts/what-i-think.md", self.ok("vault_search", query="prediction"))
+        self.ok("vault_write", path="thoughts/what-i-think.md", summary="Still the beliefs.", body="Changed.")
+        self.assertIn("\nask: opinion, belief, how sure are we, prediction\n", (self.root / "thoughts/what-i-think.md").read_text())
+        self.ok("vault_write", path="thoughts/what-i-think.md", summary="Still the beliefs.", body="Again.", ask="guess")
+        text = (self.root / "thoughts/what-i-think.md").read_text()
+        self.assertIn("\nask: guess\n", text)
+        self.assertNotIn("prediction", text)
+        self.ok("vault_write", path="notes/plain.md", summary="No ask line.", body="x")
+        self.assertNotIn("ask:", (self.root / "notes/plain.md").read_text())
+        self.refused("vault_write", path="notes/long-ask.md", summary="s", body="b", ask="word " * 120)
+        self.refused("vault_write", path="notes/secret-ask.md", summary="s", body="b", ask="ghp_" + "c" * 36)
+
+    def test_an_ask_line_from_elsewhere_is_kept_only_when_it_is_plain_and_safe(self):
+        (self.root / "sites").mkdir()
+        long_ask = "greenhouse form question, " * 22                     # written by hand, over the limit for sent text
+        (self.root / "sites/forms.md").write_text(f"---\nsummary: Old.\nask: {long_ask}\ntags: [site]\n---\n\nold\n")
+        self.ok("vault_write", path="sites/forms.md", summary="Forms.", body="new")
+        self.assertIn(f"ask: {long_ask.strip()}\n", (self.root / "sites/forms.md").read_text())
+        (self.root / "sites/token.md").write_text("---\nsummary: Old.\nask: deploy key ghp_" + "d" * 36 + "\n---\n\nold\n")
+        self.assertIn("left out", self.ok("vault_write", path="sites/token.md", summary="Token.", body="new"))
+        self.assertNotIn("ghp_", (self.root / "sites/token.md").read_text())
+        (self.root / "sites/block.md").write_text("---\nsummary: Old.\nask: >-\n  words on the next line\n---\n\nold\n")
+        self.ok("vault_write", path="sites/block.md", summary="Block.", body="new")
+        self.assertNotIn("ask:", (self.root / "sites/block.md").read_text())
+
+    def test_only_the_tools_own_header_lines_are_written(self):
+        (self.root / "projects").mkdir()
+        (self.root / "projects/plan.md").write_text("---\nsummary: Old.\nstatus: waiting for Henrik\napi-token: ghp_" + "e" * 36
+                                                     + "\nsource: >-\n  https://example.com/docs/page\nSummary: Stale.\n---\n\nold body\n")
+        self.ok("vault_write", path="projects/plan.md", summary="New.", body="new body", ask="the plan")
+        self.assertEqual((self.root / "projects/plan.md").read_text(),
+                         "---\nsummary: New.\nask: the plan\ntags: []\nupdated: 2026-12-18\n---\n\nnew body\n")
+
+    def test_header_values_stay_valid_yaml_and_gain_no_quotes(self):
+        self.ok("vault_write", path="notes/next.md", summary="What next: deploy or wait.", body="x",
+                ask="what is next: deploy or wait, #1 question", source="'own experience'")
+        text = (self.root / "notes/next.md").read_text()
+        self.assertIn('\nsummary: "What next: deploy or wait."\n', text)
+        self.assertIn('\nask: "what is next: deploy or wait, #1 question"\n', text)
+        self.assertEqual(vault_tool.parse(text)[0]["ask"], "what is next: deploy or wait, #1 question")
+        self.ok("vault_write", path="notes/next.md", summary="What next: deploy or wait.", body="y")
+        self.assertEqual(vault_tool.parse((self.root / "notes/next.md").read_text())[0]["ask"], "what is next: deploy or wait, #1 question")
+        self.assertIn('\nask: "what is next', (self.root / "notes/next.md").read_text())   # one pair of quotes, not two
+        for ask in (["opinion", "belief"], {"a": 1}, 0, False):
+            self.refused("vault_write", path="notes/next.md", summary="s", body="b", ask=ask)
+        self.assertIn("what is next", (self.root / "notes/next.md").read_text())
+        self.ok("vault_archive", path="notes/next.md", reason="done: it shipped")
+        fields = vault_tool.parse((self.root / "archive/next.md").read_text())[0]
+        self.assertEqual((fields["summary"], fields["archived"]), ("What next: deploy or wait.", "2026-12-18: done: it shipped"))
+
+    def test_an_opinion_may_share_the_name_of_its_topic(self):
+        self.ok("vault_write", path="projects/restrudel.md", summary="Facts.", body="x")
+        self.ok("vault_write", path="thoughts/restrudel.md", summary="An opinion.", body="y")
+        self.assertEqual(self.vault.check()["same_name"], [])
+        self.ok("vault_write", path="notes/restrudel.md", summary="More facts.", body="z")
+        self.assertEqual(self.vault.check()["same_name"], ["notes/restrudel.md, projects/restrudel.md, thoughts/restrudel.md"])
+
     def test_nothing_outside_the_vault_or_its_folders_is_read_or_written(self):
         outside = Path(self.temp.name) / "secret.md"
         outside.write_text("private")
@@ -110,7 +173,7 @@ class VaultToolTests(unittest.TestCase):
         self.ok("vault_archive", path="sites/old.md", reason="the site closed")
         self.assertFalse((self.root / "sites/old.md").exists())
         text = (self.root / "archive/old.md").read_text()
-        self.assertIn("archived: 2026-12-18: the site closed", text)
+        self.assertIn('archived: "2026-12-18: the site closed"', text)   # quoted, so that YAML reads it
         self.assertIn("was: sites/old.md", text)
         self.assertIn("was true once", text)
         self.assertNotIn("old.md", self.ok("vault_search", query="true once"))

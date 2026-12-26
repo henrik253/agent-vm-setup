@@ -45,7 +45,7 @@ cd "$vault"
 
 # What makes the folder a vault for Obsidian, and the first notes. Existing files stay.
 mkdir -p .obsidian
-for folder in how-to sites projects decisions notes log archive; do
+for folder in how-to sites projects decisions notes thoughts log archive; do
   mkdir -p "$folder"
   [[ -n $(ls -A "$folder") ]] || : >"$folder/.gitkeep"   # git keeps no empty folder
 done
@@ -62,9 +62,11 @@ folder in Obsidian to read along.
 - \`how-to/\`: procedures that worked. \`sites/\`: one note per website or tool.
 - \`projects/\`: one note per piece of work. \`decisions/\`: a decision and its reason.
 - \`notes/\`: anything else. \`log/\`: one file per month, a line per event.
+- \`thoughts/\`: an agent's opinions, each with a date and how sure. Not facts.
 - \`archive/\`: notes that are no longer true. Nothing is deleted.
 
-Every note starts with a header: summary (one sentence), tags, updated (a date), and
+Every note starts with a header: summary (one sentence), ask (the everyday words
+somebody would search for who does not know the note), tags, updated (a date), and
 source if the text came from elsewhere.
 
 No passwords, tokens or other secrets belong here.
@@ -116,8 +118,10 @@ hand: search with \`rg -i WORDS ~/vault\`, edit the files, then
 - **Change, do not add.** Search before you write. If a note on the topic exists, read
   it and write it again with the new knowledge (\`vault_write\` replaces the whole note).
 - **One topic per note**, in the folder it belongs to: \`how-to/\`, \`sites/\`, \`projects/\`,
-  \`decisions/\`, or \`notes/\`. The name says the content: \`sites/greenhouse.md\`.
-  Link related notes with \[\[name\]\].
+  \`decisions/\`, or \`notes/\`; opinions, with a date and how sure, in \`thoughts/\`. The
+  name says the content: \`sites/greenhouse.md\`. Link related notes with \[\[name\]\].
+- **Every note has an ask line** in its header: the everyday words somebody would search
+  for who does not know the note (\`ask\` of \`vault_write\`; left out, the old one stays).
 - **Short events** (did X, Y failed) go to the log: \`vault_log\`.
 - **A note that is no longer true** goes to the archive with the reason:
   \`vault_archive\`. Never delete.

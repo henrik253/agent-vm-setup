@@ -57,6 +57,8 @@ class VaultTest(unittest.TestCase):
                              capture_output=True, text=True, check=True).stdout.split()
         self.assertIn("index.md", log)
         self.assertIn(".obsidian/app.json", log)
+        self.assertIn("thoughts/.gitkeep", log)
+        self.assertIn("ask (the everyday words", (self.home / "vault/README.md").read_text())
         for file in (".claude/CLAUDE.md", ".codex/AGENTS.md", ".gemini/AGENTS.md"):
             self.assertIn("~/vault", (self.home / file).read_text())
 
