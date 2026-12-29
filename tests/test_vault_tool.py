@@ -210,6 +210,107 @@ class VaultToolTests(unittest.TestCase):
         log = subprocess.run(["git", "-C", str(self.root), "log", "--format=%s"], capture_output=True, text=True).stdout
         self.assertEqual(log.strip(), "Add notes/a.md")
 
+    def git(self, root, *args):
+        return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, check=True).stdout
+
+    def repo(self, root):
+        subprocess.run(["git", "init", "--quiet", "-b", "main", str(root)], check=True)
+        for key, value in (("user.name", "Test"), ("user.email", "test@example.com")):
+            self.git(root, "config", key, value)
+
+    def test_only_the_note_written_is_committed(self):
+        self.repo(self.root)
+        self.vault.git = True
+        (self.root / "notes").mkdir()
+        (self.root / "notes/half-written.md").write_text("another agent is still writing this")
+        self.ok("vault_write", path="notes/a.md", summary="A.", body="a")
+        self.assertEqual(self.git(self.root, "show", "--name-only", "--format=", "HEAD").split(), ["notes/a.md"])
+        self.assertIn("?? notes/half-written.md", self.git(self.root, "status", "--short"))
+        self.ok("vault_archive", path="notes/a.md", reason="done")
+        self.assertEqual(sorted(self.git(self.root, "show", "--no-renames", "--name-only", "--format=", "HEAD").split()), ["archive/a.md", "notes/a.md"])
+
+    def test_a_push_that_is_behind_takes_the_others_commits_first(self):
+        remote, other = Path(self.temp.name) / "remote.git", Path(self.temp.name) / "other"
+        subprocess.run(["git", "init", "--quiet", "--bare", "-b", "main", str(remote)], check=True)
+        for root in (self.root, other):
+            if root == other:
+                other.mkdir()
+            self.repo(root)
+            self.git(root, "remote", "add", "origin", str(remote))
+        (other / "notes").mkdir()
+        (other / "notes/theirs.md").write_text("theirs")
+        self.git(other, "add", "-A")
+        self.git(other, "commit", "-qm", "theirs")
+        self.git(other, "push", "-q", "-u", "origin", "main")
+        self.git(self.root, "pull", "-q", "origin", "main")
+        self.git(self.root, "branch", "-q", "--set-upstream-to=origin/main")
+        (other / "notes/second.md").write_text("theirs again")
+        self.git(other, "add", "-A")
+        self.git(other, "commit", "-qm", "theirs again")
+        self.git(other, "push", "-q")
+        self.vault.git = True
+        self.assertIn("Saved and pushed", self.ok("vault_write", path="notes/mine.md", summary="Mine.", body="m"))
+        self.assertEqual(self.git(remote, "log", "--format=%s", "main").split("\n")[0], "Add notes/mine.md")
+
+    def test_a_closed_topic_is_never_shown_and_its_notes_never_changed(self):
+        (self.root / ".closed-topics").write_text("# closed by the person\nsecretword\n")
+        self.ok("vault_write", path="notes/plan.md", summary="The plan.", body="step one\nstep two")
+        (self.root / "notes/secretword.md").write_text("---\nsummary: hidden\n---\n\nhidden body\n")
+        (self.root / "notes/mixed.md").write_text("---\nsummary: Mixed.\n---\n\nopen line\nthe secretword line\n")
+        listing = self.ok("vault_search")
+        self.assertNotIn("notes/secretword.md", listing)
+        self.assertIn("notes/mixed.md", listing)
+        self.assertNotIn("secretword", self.ok("vault_search", query="line"))
+        self.refused("vault_search", query="secretword")
+        self.refused("vault_read", path="notes/secretword.md")
+        text = self.ok("vault_read", path="notes/mixed.md")
+        self.assertIn("open line", text)
+        self.assertNotIn("secretword", text)
+        before = (self.root / "notes/mixed.md").read_text()
+        self.refused("vault_write", path="notes/mixed.md", summary="Mixed.", body="open line")   # it would lose the hidden line
+        self.refused("vault_archive", path="notes/mixed.md", reason="old")
+        self.assertEqual((self.root / "notes/mixed.md").read_text(), before)
+        self.refused("vault_write", path="notes/plan.md", summary="The plan.", body="about secretword")
+        self.refused("vault_log", entry="worked on secretword")
+        self.assertNotIn("secretword", json.dumps(self.vault.check()))
+
+    def test_a_note_kept_as_it_is_is_read_but_never_changed(self):
+        self.ok("vault_write", path="sites/accounts.md", summary="Accounts.", body="who has which account")
+        (self.root / ".keep-as-is").write_text("sites/accounts.md\n")
+        self.assertIn("who has which account", self.ok("vault_read", path="sites/accounts.md"))
+        self.assertIn("kept as it is", self.refused("vault_write", path="sites/accounts.md", summary="A.", body="b"))
+        self.refused("vault_archive", path="sites/accounts.md", reason="old")
+        self.assertTrue((self.root / "sites/accounts.md").exists())
+
+    def test_a_search_names_line_numbers_and_a_read_shows_only_those_lines(self):
+        body = "\n".join(f"line {n}" for n in range(1, 41)) + "\nthe needle\n"
+        self.ok("vault_write", path="notes/long.md", summary="Long.", body=body)
+        found = self.ok("vault_search", query="needle")
+        number = int(found.split("\n")[-1].strip().split(":")[0])
+        self.assertEqual((self.root / "notes/long.md").read_text().split("\n")[number - 1], "the needle")
+        part = self.ok("vault_read", path="notes/long.md", start=number, lines=1)
+        self.assertTrue(part.endswith("the needle"), part)
+        self.assertNotIn("line 40", part)
+
+    def test_check_names_notes_over_the_size_limit_and_notes_the_index_does_not_link(self):
+        self.ok("vault_write", path="notes/big.md", summary="Big.", body="word " * 2000)
+        self.ok("vault_write", path="notes/small.md", summary="Small.", body="see [[notes/big]]")
+        self.ok("vault_write", path="index.md", summary="The map.", body="- [[notes/small]]")
+        report = self.vault.check()
+        self.assertEqual([item.split(":")[0] for item in report["long"]], ["notes/big.md"])
+        self.assertEqual(report["not_in_index"], ["notes/big.md"])
+
+    def test_the_shared_vault_is_reached_with_vault_shared(self):
+        shared = Path(self.temp.name) / "shared-vault"
+        shared.mkdir()
+        self.vault.shared_root = shared
+        self.ok("vault_write", path="notes/for-all.md", summary="For all VMs.", body="x", vault="shared")
+        self.assertTrue((shared / "notes/for-all.md").exists())
+        self.assertFalse((self.root / "notes/for-all.md").exists())
+        self.assertIn("notes/for-all.md", self.ok("vault_search", vault="shared"))
+        self.assertNotIn("notes/for-all.md", self.ok("vault_search"))
+        self.refused("vault_search", vault="elsewhere")
+
     def test_a_vm_without_a_vault_is_told_how_to_get_one(self):
         missing = vault_tool.Vault(Path(self.temp.name) / "none", git=False)
         text, failed = vault_tool.call_tool(missing, "vault_search", {})
