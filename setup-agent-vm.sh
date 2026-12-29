@@ -774,6 +774,15 @@ exec /usr/bin/python3 -I "$lib/agent_vault.py" "\$@"
 EOF
   chmod +x "$tool"
   register_tool agent-vault "$tool"
+  # agent-vault-cost: what the look-ups in the vaults cost, read from the transcripts.
+  install -m 0644 "$REPO_DIR/tools/agent-vault/vault_cost.py" "$lib/vault_cost.py"
+  cat >"$HOME/.local/bin/agent-vault-cost" <<EOF
+#!/usr/bin/env bash
+# agent-vault-cost: what looking things up in ~/vault and ~/shared-vault costs, and the waste.
+# Written by setup-agent-vm.sh from tools/agent-vault/vault_cost.py.
+exec /usr/bin/python3 -I "$lib/vault_cost.py" "\$@"
+EOF
+  chmod +x "$HOME/.local/bin/agent-vault-cost"
 }
 
 # The jobs this VM runs: AGENT_JOBS if set (and then remembered), else what was remembered.

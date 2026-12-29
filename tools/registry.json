@@ -56,6 +56,20 @@
         "codex"
       ],
       "source": "tools/agent-vault/agent_vault.py in this repo"
+    },
+    {
+      "name": "agent-vault-cost",
+      "title": "Memory cost",
+      "kind": "command",
+      "scope": "agents",
+      "command": "agent-vault-cost",
+      "summary": "What looking things up in ~/vault and ~/shared-vault cost in the last days: tokens and units per kind of look-up, the waste (searches that found nothing or missed, notes read twice, long notes read whole), the costliest notes, notes nobody looked at, and the size limits that are broken.",
+      "access": "Reads the Claude Code transcripts of this VM and the vaults' file sizes; prints numbers and note names, never what a note or a person said. Writes only its day totals to ~/.local/state/vault-cost/.",
+      "agents": [
+        "claude-code",
+        "codex"
+      ],
+      "source": "tools/agent-vault/vault_cost.py in this repo"
     }
   ]
 }

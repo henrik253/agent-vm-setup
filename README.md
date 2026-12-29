@@ -379,6 +379,14 @@ outdated ones go to `archive/`, and nothing is deleted. The job `vault-tidy` mer
 duplicates, fixes links and rewrites the index once a week:
 `AGENT_JOBS="inbox-check vault-tidy" ./setup-agent-vm.sh` in the VM.
 
+What the look-ups in the vaults cost shows `agent-vault-cost` in the VM: the tokens
+and units of the last 7 days (`--days 30` for longer), how much of it was wasted
+(searches that found nothing or missed, notes read twice, long notes read whole),
+the costliest notes, the notes nobody looked at, and every size limit that is broken
+(a note or `index.md` over 8 KB). It reads the VM's Claude Code transcripts and prints
+numbers and note names only. A topic the person has closed goes into
+`~/vault/.closed-topics`, one word per line: it is counted and never named.
+
 ## Automatic updates
 
 See [Tested releases](docs/updates.md) for GitHub Actions, agent readiness and rollback.
