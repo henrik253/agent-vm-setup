@@ -107,11 +107,12 @@ other VMs have their own. What all VMs must know (who does what, what is done) s
 goes to the shared database.
 
 Use it through the tool \`agent-vault\`. If you do not have that tool, do the same by
-hand: search with \`rg -i WORDS ~/vault\`, edit the files, then
-\`git -C ~/vault add -A && git -C ~/vault commit -m "WHAT CHANGED" && git -C ~/vault push\`.
+hand: search with \`rg -n -i WORDS ~/vault\`, edit the files, then \`git -C ~/vault add NOTE &&
+git -C ~/vault commit -m "WHAT CHANGED" && git -C ~/vault pull --rebase && git -C ~/vault push\`.
 
 - **Search first.** Before a task, \`vault_search\` the site, tool or topic, and read the
-  two or three notes that fit (\`vault_read\`). Do not read the whole vault.
+  lines it names (\`vault_read\` with \`start\` and \`lines\`); a whole note only when it is
+  short. Every line you read stays in your context and is paid for again with each answer.
 - **Write what will matter again:** how a site or tool behaves, a procedure that worked,
   a decision and its reason, a mistake to avoid. Not what is already in the code or in
   the shared database.
@@ -120,6 +121,7 @@ hand: search with \`rg -i WORDS ~/vault\`, edit the files, then
 - **One topic per note**, in the folder it belongs to: \`how-to/\`, \`sites/\`, \`projects/\`,
   \`decisions/\`, or \`notes/\`; opinions, with a date and how sure, in \`thoughts/\`. The
   name says the content: \`sites/greenhouse.md\`. Link related notes with \[\[name\]\].
+  A note over 8 KB is split by topic: a short main note that links its parts.
 - **Every note has an ask line** in its header: the everyday words somebody would search
   for who does not know the note (\`ask\` of \`vault_write\`; left out, the old one stays).
 - **Short events** (did X, Y failed) go to the log: \`vault_log\`.

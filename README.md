@@ -375,9 +375,21 @@ The agents use the vault through the tool `agent-vault` (search, read, write, lo
 archive, check), which `setup-agent-vm.sh` installs. Notes sit in `how-to/`, `sites/`,
 `projects/`, `decisions/`, `notes/` and `thoughts/` (opinions), each with a header
 (summary, ask: the words that should find the note, tags, date);
-outdated ones go to `archive/`, and nothing is deleted. The job `vault-tidy` merges
-duplicates, fixes links and rewrites the index once a week:
-`AGENT_JOBS="inbox-check vault-tidy" ./setup-agent-vm.sh` in the VM.
+outdated ones go to `archive/`, and nothing is deleted. A search names line numbers,
+and `vault_read` with `start` and `lines` reads only those lines. With `vault: "shared"`
+the tools work on the shared vault of all VMs (`~/shared-vault`). Every change commits
+only the note it touched, and a push that is behind first takes the others' commits.
+Two files of a vault say what its agents leave alone: `.closed-topics` (one word per
+line: a topic the person has closed; never listed, shown or changed) and `.keep-as-is`
+(one note path per line: read, never replaced or archived).
+
+Every VM runs the job `vault-care` each night at 03:20, without anything to choose: it
+keeps the memory quick to search. It measures with `agent-vault-cost`, splits up to
+three notes over 8 KB by topic (the costliest first), adds the words of failed searches
+to the ask line of the note that answers them, fixes headers, links and missing index
+lines, and lists notes nobody looked at for 14 days for a person to decide; it never
+archives by itself. On Sundays the first VM to claim the week does the same for the
+shared vault. Each night ends with a worklog entry that gives the numbers.
 
 What the look-ups in the vaults cost shows `agent-vault-cost` in the VM: the tokens
 and units of the last 7 days (`--days 30` for longer), how much of it was wasted
@@ -434,7 +446,9 @@ credentials carried the mail account.
 
 **Tools and jobs.** Every extra tool is listed in `tools/registry.json`, and
 `setup-agent-vm.sh` installs exactly those. A scheduled job is listed in
-`jobs/registry.json` and runs in the VMs that choose it:
+`jobs/registry.json`. A job with `"everywhere": true` is a workflow all agents share
+(`vault-care`) and runs on every VM; any other job is domain work and runs in the VMs
+that choose it:
 **The memory.** The tool `agent-vault` reads and writes the VM's own notes in `~/vault`
 and nothing outside it ("Connect a VM", step 5). It refuses text shaped like a password
 or token, and commits and pushes every change.
@@ -442,7 +456,7 @@ or token, and commits and pushes every change.
 
 ```bash
 AGENT_JOBS="inbox-check" ./setup-agent-vm.sh     # this VM runs the job from now on
-AGENT_JOBS="" ./setup-agent-vm.sh                # this VM runs no job
+AGENT_JOBS="" ./setup-agent-vm.sh                # this VM runs only the jobs every VM runs
 ```
 
 A run is `claude -p` in `~/agent-jobs/NAME`, with only the job's tools. Nobody is there

@@ -27,8 +27,8 @@
 #                             Codex control (localhost only)
 #   MONGO_VERSION=9.0         release series of mongosh, the client for the shared
 #                             database on the host (see setup-host-db.sh)
-#   AGENT_JOBS="inbox-check vault-tidy"   scheduled jobs this VM runs (names from jobs/registry.json),
-#                             kept for later runs; AGENT_JOBS="" runs none
+#   AGENT_JOBS="inbox-check"  domain jobs this VM runs besides the ones every VM runs (names from
+#                             jobs/registry.json), kept for later runs; AGENT_JOBS="" runs only those
 
 set -euo pipefail
 
@@ -758,7 +758,7 @@ EOF
 }
 
 # agent-vault: this VM's own memory (~/vault, an Obsidian vault), for Claude Code, Codex
-# and the vault-tidy job. Standard library only, so it runs on the system Python. The
+# and the vault-care job. Standard library only, so it runs on the system Python. The
 # vault itself comes from the host: scripts/enroll-vm-vault.sh.
 setup_vault_tool() {
   step "Memory tool for Claude Code and Codex (agent-vault)"
@@ -785,13 +785,19 @@ EOF
   chmod +x "$HOME/.local/bin/agent-vault-cost"
 }
 
-# The jobs this VM runs: AGENT_JOBS if set (and then remembered), else what was remembered.
-enabled_jobs() {
+# The jobs this VM chose: AGENT_JOBS if set (and then remembered), else what was remembered.
+chosen_jobs() {
   if [[ -n ${AGENT_JOBS+set} ]]; then
     tr ', ' '\n\n' <<<"$AGENT_JOBS" | sed '/^$/d' | sort -u | tr '\n' ' '
   else
     cat "$JOBS_CONF/enabled" 2>/dev/null || true
   fi
+}
+
+# The jobs this VM runs: the ones every VM runs (everywhere: true), and the ones it chose.
+enabled_jobs() {
+  { tr ' ' '\n' <<<"$(chosen_jobs)"; jq -r '.jobs[] | select(.everywhere == true) | .name' "$JOBS_REGISTRY"; } \
+    | sed '/^$/d' | sort -u | tr '\n' ' '
 }
 
 # Scheduled agent runs: a systemd user timer per job, which starts `agent-job NAME`. The
@@ -807,7 +813,7 @@ setup_jobs() {
     jq -e --arg n "$name" '.jobs[] | select(.name == $n)' "$JOBS_REGISTRY" >/dev/null \
       || die "AGENT_JOBS: there is no job '$name' in jobs/registry.json"
   done
-  echo "$jobs" >"$JOBS_CONF/enabled"
+  chosen_jobs >"$JOBS_CONF/enabled"
 
   cat >"$HOME/.local/bin/agent-job" <<'EOF'
 #!/usr/bin/env bash
@@ -904,7 +910,7 @@ EOF
     systemctl --user enable --now "agent-job-$name.timer" >/dev/null
     echo "Job $name: scheduled ($(jq -r --arg n "$name" '.jobs[] | select(.name == $n) | .schedule_text // .schedule' "$JOBS_REGISTRY"))."
   done
-  [[ -n $jobs ]] || echo "This VM runs no scheduled jobs (AGENT_JOBS=\"NAME ...\" to choose some)."
+  [[ -n $jobs ]] || echo "This VM runs no scheduled jobs."
   # Timers of a user run only while the user is logged in, unless the user lingers.
   if [[ -n $jobs && $(loginctl show-user "$USER" --property=Linger --value 2>/dev/null) != yes ]]; then
     sudo loginctl enable-linger "$USER"

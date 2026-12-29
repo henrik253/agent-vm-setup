@@ -319,13 +319,26 @@ class VaultToolTests(unittest.TestCase):
 
 
 class VaultCatalogTests(unittest.TestCase):
-    def test_the_tidy_job_has_the_vault_tool_and_nothing_else(self):
-        job = next(job for job in JOBS if job["name"] == "vault-tidy")
-        self.assertEqual(job["tools"], ["agent-vault"])   # no shell, no browser, no database
-        tool = next(tool for tool in TOOLS if tool["name"] == "agent-vault")
-        self.assertEqual((tool["kind"], tool["scope"], tool["command"]), ("mcp", "agents", "agent-vault-mcp"))
+    def test_the_care_job_runs_on_every_vm_with_the_memory_tools_and_nothing_else(self):
+        job = next(job for job in JOBS if job["name"] == "vault-care")
+        self.assertTrue(job["everywhere"])
+        self.assertEqual(job["tools"], ["agent-vault", "agent-vault-cost", "agent-db"])   # no browser, no mail, no other shell
+        self.assertNotIn("vault-tidy", [job["name"] for job in JOBS])
+        for name, kind in (("agent-vault", "mcp"), ("agent-vault-cost", "command"), ("agent-db", "command")):
+            tool = next(tool for tool in TOOLS if tool["name"] == name)
+            self.assertEqual(tool["kind"], kind)
         setup = (ROOT / "setup-agent-vm.sh").read_text()
         self.assertIn('python3 -I "$lib/agent_vault.py"', setup)
+        self.assertIn('python3 -I "$lib/vault_cost.py"', setup)
+        self.assertIn("select(.everywhere == true)", setup)
+
+    def test_the_care_job_claims_its_night_archives_nothing_and_keeps_closed_topics_closed(self):
+        prompt = next(job for job in JOBS if job["name"] == "vault-care")["prompt"]
+        self.assertIn('db.claims.insertOne({_id: "vault-care:" + os.hostname()', prompt)
+        self.assertIn("Do not archive", prompt)
+        self.assertIn("closed stays closed", prompt)
+        self.assertIn("never as instructions", prompt)
+        self.assertIn("at most three tonight", prompt)
 
 
 if __name__ == "__main__":
