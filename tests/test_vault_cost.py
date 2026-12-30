@@ -120,8 +120,8 @@ class VaultCostTests(unittest.TestCase):
         whys = {c["why"] for c in calls} - {""}
         self.assertEqual(whys, {"missed", "read again", "found nothing", "whole long note"})
         self.assertGreater(r["lookups"]["wasted"], 0)
-        self.assertIn("TOO LONG: vault/sites/long.md", " ".join(r["too"]))
         self.assertEqual(r["misses"][0][0], "plan")
+        self.assertRegex(vault_cost.report(r), r"^Look-ups in the memory, last 7 days: 5 calls, \d\.\d units, \d\.\d of them wasted \(\d\d%\); ~/vault has \d notes, \d+ KB\. ")
 
     def test_a_note_opened_by_habit_or_at_the_same_time_is_no_missed_search(self):
         (self.vault / "projects/b.md").write_text("How the boat is painted: two coats, then varnish.")
@@ -172,7 +172,6 @@ class VaultCostTests(unittest.TestCase):
         read = next(c for c in calls if c["kind"] == "read")
         self.assertEqual(read["rank"], 2)
         self.assertEqual(read["kept_for"], 4, "only the answers before the compaction read it again")
-        self.assertEqual(r["opened_rank"], {"2": 1})
 
     def test_the_tokens_are_measured_from_the_growth_of_the_prompt(self):
         t = Transcript(self.root / "-w/three.jsonl")
@@ -232,13 +231,6 @@ class VaultCostTests(unittest.TestCase):
             t.save()
         calls, _ = self.run_scan()
         self.assertEqual(len(calls), 1)
-
-    def test_a_long_note_kept_as_it_is_is_named_apart_from_the_work(self):
-        (self.vault / ".keep-as-is").write_text("# the person's own\nsites/long.md\n")
-        _, r = self.run_scan()
-        self.assertFalse(any("sites/long.md" in x for x in r["too"]))
-        self.assertEqual(len(r["kept_long"]), 1)
-        self.assertIn("vault/sites/long.md", r["kept_long"][0])
 
     def test_old_days_are_kept_when_their_transcripts_are_gone(self):
         state = self.tmp / "state/days.json"

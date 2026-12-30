@@ -26,11 +26,11 @@ Counted as waste:
   read again       a note read again while its first copy was still in the context, unchanged
   whole long note  of a whole note over 8 KB read at once, everything beyond the 2,000 tokens a passage would take
 
-Limits it checks, so that the vault stays quick to search (lines starting with TOO): a note over 8 KB, an index.md
-over 8 KB, waste over 15 % of the look-ups, fewer than 6 of 10 opened notes ranked first by the search before.
+It only shows; the nightly care (vault_care.py) acts on it: it splits the long notes that are read whole so often that
+the split pays, and writes the week's sum into the shared worklog.
 
-A topic the person has closed is counted and never named: one word per line in ~/vault/.closed-topics. A look-up
-whose command names such a word, or a note whose path does, is never shown.
+A topic the person has closed is counted and never named: one word per line in .closed-topics of either vault. A
+look-up whose command names such a word, or a note whose path does, is never shown.
 
 Every run also keeps the day totals in ~/.local/state/vault-cost/days.json, so that the trend outlives the transcripts
 (Claude Code deletes old ones).
@@ -49,9 +49,8 @@ from pathlib import Path
 
 CLOSED: tuple[str, ...] = ()                # filled by main() from the vault's .closed-topics
 PRICE_WRITE, PRICE_READ = 8, 0.2           # dollars per million tokens: written to the cache (1 h), read from it
-NOTE_MAX, INDEX_MAX, PASSAGE = 8 * 1024, 8 * 1024, 2000
+NOTE_MAX, PASSAGE = 8 * 1024, 2000
 CARE_RUNS = ("-agent-jobs-vault-care",)     # transcripts of the vault-care job (it runs in ~/agent-jobs/vault-care)
-WASTE_MAX, FIRST_MIN = 0.15, 0.6
 ANSWERS = 0.6                               # a note that holds this share of the searched words is one the search should have shown
 LOOKUPS = ("start", "search", "read")      # what an agent pays to find something; "care" is upkeep, "write" is writing
 FOLDERS = "projects|decisions|how-to|sites|notes|thoughts|agents|archive|log"
@@ -348,15 +347,8 @@ def size(vaults: dict):
             else:
                 live.append((p.stat().st_size, rel))
         index = root / "index.md"
-        try:
-            kept = {line.strip() for line in (root / ".keep-as-is").read_text().splitlines() if line.strip() and not line.startswith("#")}
-        except OSError:
-            kept = set()
-        long = [(rel, round(s / 1024, 1)) for s, rel in sorted(live, reverse=True) if s > NOTE_MAX and rel not in START_FILES]
         out[name] = {"notes": len(live), "kb": round(sum(s for s, _ in live) / 1024), "archive_and_log_kb": round(put_away / 1024),
                      "index_kb": round(index.stat().st_size / 1024, 1) if index.exists() else 0.0,
-                     "over_limit": [(rel, kb) for rel, kb in long if rel not in kept],
-                     "kept_over_limit": [(rel, kb) for rel, kb in long if rel in kept],
                      "largest": [(rel, round(s / 1024, 1)) for s, rel in sorted(live, reverse=True)[:5]],
                      "live": sorted(rel for _, rel in live if re.match(rf"({FOLDERS})/", rel))}
     return out
@@ -388,39 +380,31 @@ def summary(calls, ratio, measured, sizes, days):
     look = [c for c in calls if c["kind"] in LOOKUPS]
     total = sum(c["units"] for c in look)
     lost = sum(c["waste"] for c in look)
-    ranks = Counter(c["rank"] for c in look if "rank" in c)
-    opened = sum(ranks.values())
     misses = Counter(c["words"] for c in look if c["kind"] == "search" and c["why"] in ("found nothing", "missed") and c.get("words"))
     read = {n for c in look for n in c["notes"]} | {n for c in look for n in c.get("found", [])}
     unread = [rel for rel in sizes.get("vault", {}).get("live", []) if rel not in read]
-    too = []
-    for name, s in sizes.items():
-        too += [f"TOO LONG: {name}/{rel} is {kb} KB (limit {NOTE_MAX // 1024} KB): split it by topic" for rel, kb in s["over_limit"]]
-        if s["index_kb"] * 1024 > INDEX_MAX:
-            too.append(f"TOO LONG: {name}/index.md is {s['index_kb']} KB, and every session reads it: shorten the lines")
-    kept_long = [f"KEPT LONG: {name}/{rel} is {kb} KB, but it is kept as it is (.keep-as-is): only the person splits it"
-                 for name, s in sizes.items() for rel, kb in s.get("kept_over_limit", [])]
-    if total and lost / total > WASTE_MAX:
-        too.append(f"TOO MUCH WASTE: {lost / total:.0%} of the look-ups (limit {WASTE_MAX:.0%})")
-    if opened >= 10 and ranks.get(1, 0) / opened < FIRST_MIN:
-        too.append(f"TOO OFTEN NOT FIRST: only {ranks.get(1, 0)} of {opened} notes opened after a search were ranked first: improve summary and ask lines")
     return {"days": days, "lookups": {"calls": len(look), "tokens": sum(c["tokens"] for c in look), "units": round(total, 2),
                                        "entered": round(sum(c["entered"] for c in look), 2), "kept": round(sum(c["kept"] for c in look), 2),
                                        "wasted": round(lost, 2), "per_day": round(total / days, 2)},
             "kinds": dict(kinds), "waste": dict(waste), "who": dict(who), "per_day": dict(sorted(per_day.items())),
             "costliest_notes": sorted(notes.items(), key=lambda x: -x[1]["units"])[:10],
-            "opened_rank": {str(k): v for k, v in sorted(ranks.items())}, "first_share": round(ranks.get(1, 0) / opened, 2) if opened else None,
             "misses": misses.most_common(20), "not_looked_at": unread, "closed_calls": sum(c["closed"] for c in calls),
             "chars_per_token": round(ratio, 2), "measurements": measured,
-            "sizes": {n: {k: v for k, v in s.items() if k != "live"} for n, s in sizes.items()}, "too": too, "kept_long": kept_long}
+            "sizes": {n: {k: v for k, v in s.items() if k != "live"} for n, s in sizes.items()}}
+
+
+def in_short(r) -> str:
+    """The sum in one sentence, as the nightly care puts it into the worklog once a week."""
+    look, size = r["lookups"], r["sizes"].get("vault", {})
+    return (f"Look-ups in the memory, last {r['days']} days: {look['calls']} calls, {look['units']:.1f} units, {look['wasted']:.1f} of them wasted "
+            f"({look['wasted'] / look['units'] if look['units'] else 0:.0%}); ~/vault has {size.get('notes', 0)} notes, {size.get('kb', 0)} KB")
 
 
 def report(r, misses=False):
     L = r["lookups"]
     if not L["calls"]:
         return "No vault look-ups in these days."
-    out = [f"Vault look-ups on this VM, last {r['days']} days: {L['calls']} calls, {L['tokens']:,} tokens, {L['units']:.1f} units "
-           f"({L['per_day']:.1f} a day). Wasted: {L['wasted']:.1f} units ({L['wasted'] / L['units'] if L['units'] else 0:.0%}).",
+    out = [f"{in_short(r)}. {L['tokens']:,} tokens, {L['per_day']:.1f} units a day.",
            f"  Of the cost, {L['entered']:.1f} is the answers entering the context, {L['kept']:.1f} is keeping them there.",
            "  " + ", ".join(f"{w} {u:.1f}" for w, u in sorted(r["who"].items(), key=lambda x: -x[1]))]
     for kind in ("start", "search", "read", "care", "write"):
@@ -430,18 +414,12 @@ def report(r, misses=False):
             out.append(f"  {label:34s} {k['calls']:5d} calls {k['tokens']:10,} tokens {k['units']:6.1f} units")
     for why, w in sorted(r["waste"].items(), key=lambda x: -x[1]["units"]):
         out.append(f"  waste: {why:16s} {w['calls']:4d} times {w['units']:6.1f} units")
-    if r["first_share"] is not None:
-        out.append(f"  After a search the agent opened the first note shown {r['first_share']:.0%} of the time ({r['opened_rank']}).")
     out.append("  Costliest notes: " + "; ".join(f"{n} {v['reads']}x {v['units']:.1f}" for n, v in r["costliest_notes"][:6]))
     for name, s in r["sizes"].items():
         out.append(f"{name}: {s['notes']} notes, {s['kb']} KB (archive and log {s['archive_and_log_kb']} KB), index.md {s['index_kb']} KB. "
                    "Largest: " + ", ".join(f"{rel} {kb}" for rel, kb in s["largest"][:3]))
     if r["not_looked_at"]:
         out.append(f"Not looked at in {r['days']} days ({len(r['not_looked_at'])}): " + ", ".join(r["not_looked_at"][:12]))
-    long = [x for x in r["too"] if x.startswith("TOO LONG")]
-    out += long[:5] + ([f"TOO LONG: {len(long) - 5} more notes (--json lists them all)"] if len(long) > 5 else [])
-    out += [x for x in r["too"] if not x.startswith("TOO LONG")]
-    out += r.get("kept_long", [])
     if r.get("history"):
         out.append("Units a day (waste): " + ", ".join(f"{d[5:]} {v['units']:.1f} ({v['waste']:.1f})" for d, v in list(r["history"].items())[-14:]))
     if misses and r["misses"]:
@@ -477,10 +455,7 @@ def main(args):
     # The notes as they are now: the same folders agent-vault works on (AGENT_VAULT, AGENT_SHARED_VAULT).
     now_in = {"vault": Path(os.environ.get("AGENT_VAULT") or vaults["vault"]),
               "shared-vault": Path(os.environ.get("AGENT_SHARED_VAULT") or vaults["shared-vault"])}
-    try:
-        CLOSED = tuple(w.strip().lower() for w in (now_in["vault"] / ".closed-topics").read_text().splitlines() if w.strip() and not w.startswith("#"))
-    except OSError:
-        CLOSED = ()
+    CLOSED = load("agent_vault").Vault(now_in["vault"], shared=now_in["shared-vault"]).closed()
     calls, ratio, measured = scan(days, home / ".claude/projects", vaults)
     r = summary(calls, ratio, measured, size(now_in), days)
     r["history"] = keep_days(r, home / ".local/state/vault-cost/days.json", f"{datetime.now().astimezone():%Y-%m-%d}")
