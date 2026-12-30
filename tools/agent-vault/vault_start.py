@@ -41,8 +41,8 @@ def written(root: Path) -> str:
     vault = load("vault_changes").Changes(root, PATIENCE)
     try:
         found, disk = vault.new()
-    except (RuntimeError, OSError, subprocess.TimeoutExpired):
-        return ""
+    except (RuntimeError, OSError, subprocess.TimeoutExpired):       # silence would say: nothing new
+        return f"GitHub did not answer, so nobody knows whether the person has written into ~/{root.name}: try `agent-vault changes` later."
     disk = [name for name in disk if not vault.shut(name)]
     if not found and not disk:
         return ""
@@ -51,13 +51,13 @@ def written(root: Path) -> str:
     return f"The person has written into ~/{root.name} since the last look ({'; '.join(parts)}). `agent-vault changes` shows it."
 
 
-def done(closed) -> list[str]:
-    """The last entries of the shared worklog, without the routine ones."""
+def done(closed) -> list[str] | None:
+    """The last entries of the shared worklog, without the routine ones; None when the database does not answer."""
     command = Path.home() / ".local/bin/agent-db"
     try:
         text = subprocess.run([str(command), "log"], capture_output=True, text=True, timeout=PATIENCE, check=True).stdout
     except (OSError, subprocess.SubprocessError):
-        return []
+        return None
     return [f"- {short(line, 190)}" for line in text.splitlines() if not any(word in line.lower() for word in closed)][:ENTRIES]
 
 
@@ -78,7 +78,9 @@ def page() -> str:
         news, log = [pool.submit(written, root) for root in roots], pool.submit(done, vault.closed())
         news, log = [line for line in (one.result() for one in news) if line], log.result()
     parts = [f"How things stand in the memory of this VM, {datetime.now():%B %d, %H:%M}."] + news
-    if log:
+    if log is None and (Path.home() / ".config/agent-vm/db.env").exists():
+        parts.append("The shared database did not answer: what was done last is not shown here (`agent-db log`).")
+    elif log:
         parts.append("Done last, on all VMs (`agent-db log WORDS` finds a topic):\n" + "\n".join(log))
     notes = changed(vault)
     if notes:

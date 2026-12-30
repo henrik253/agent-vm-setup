@@ -114,6 +114,13 @@ class ChangesTests(unittest.TestCase):
         self.assertNotIn("secretword", text)
         self.assertEqual(output(changes.main)[0], 0)                                    # the news is still there for the agent
         self.assertEqual(run("--hook", cwd=str(home / "agent-jobs/tidy")), "")
+        (home / ".local/bin/agent-db").write_text("#!/bin/sh\nexit 1\n")
+        self.git(self.vault, "remote", "set-url", "origin", str(home / "nowhere.git"))
+        self.assertNotIn("did not answer: what was done", run(), "this VM has no login for the database")
+        (home / ".config/agent-vm").mkdir(parents=True)
+        (home / ".config/agent-vm/db.env").write_text("")
+        for says in ("GitHub did not answer", "The shared database did not answer"):
+            self.assertIn(says, run())
         self.vault.rename(home / "gone")
         self.assertEqual(run("--hook"), "\n")
 
