@@ -226,7 +226,10 @@ class NightTests(Temporary):
         said = self.care("--after", answer=self.answer())
         self.assertIn("1 notes of ~/vault changed (2 words out, 3 in); 0.41 units. Corrected the mast in projects/boat.md.", said)
         self.assertIn(f"done vault-care {said.splitlines()[0]}", (self.home / "told.txt").read_text())
-        self.assertIn("More.", self.care("--last"))
+        last = self.care("--last")
+        self.assertIn("- projects/boat.md: The mast is[-not-] merged [-yet.-]{+since January 9.+}\n", last)
+        self.assertIn("{+ask: mast, planks+}", last)
+        self.assertIn("The agent's report:\nCorrected the mast in projects/boat.md.\n\nMore.", last)
         self.assertNotIn("run", self.state())
         self.assertEqual(git(self.root, "log", "-1", "--format=%an %ae").strip(), "vault-care vm+agent@example.com")
         self.assertIn("no care tonight", self.care(code=3))
@@ -258,7 +261,9 @@ class NightTests(Temporary):
     def test_moved_text_is_not_lost_text(self):
         self.care()
         self.agent("vault_move", path="projects/boat.md", to="projects/boat-planks.md", start=11, lines=40, summary="The planks of the boat, one by one.", ask="planks, nails, ribs")
-        self.assertIn("2 notes of ~/vault changed (0 words out, 0 in)", self.care("--after", answer=self.answer()))
+        said = self.care("--after", answer=self.answer())
+        self.assertIn("2 notes of ~/vault changed (0 words out, 0 in)", said)
+        self.assertIn("- Move sections of projects/boat.md to projects/boat-planks.md\n", said)
 
     def test_an_agent_that_did_not_finish_gets_the_list_again(self):
         self.care()

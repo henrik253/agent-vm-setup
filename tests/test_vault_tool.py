@@ -406,15 +406,16 @@ class VaultToolTests(unittest.TestCase):
         self.ok("vault_move", path="notes/tide.md", start=11, lines=6, to="notes/times.md", summary="The times.")
         self.assertIn("| Tu | 7 |", (self.root / "notes/times.md").read_text())
 
-    def test_a_rewritten_note_names_the_facts_no_note_holds_any_more(self):
-        self.ok("vault_write", path="how-to/boat.md", summary="The boat.", body="Paint it with `varnish -2` on 2026-05-04, 35 minutes. "
-                "Berth 118, see [[harbour]] and https://example.org/berths.")
-        self.ok("vault_write", path="how-to/boat-berth.md", summary="Its berth.", body="Berth 118, see [[harbour]].")
+    def test_a_rewritten_note_names_what_no_note_says_any_more(self):
+        self.ok("vault_write", path="how-to/boat.md", summary="The boat.", body="- Paint the hull with `varnish -2` on 2026-05-04, in the shade, two thin coats.\n"
+                "- Never leave the brushes in water overnight.\n- Berth 118 is rented until spring, the harbour master has the key.")
+        self.ok("vault_write", path="how-to/boat-berth.md", summary="Its berth.", body="Berth 118 is rented until spring; the harbour master has the key.")
         self.ok("vault_read", path="how-to/boat.md")
-        said = self.ok("vault_write", path="how-to/boat.md", summary="The boat.", body="Paint it, 35 minutes. Berth: [[boat-berth]].")
-        self.assertIn("no note has them now: `varnish -2`, 2026-05-04, https://example.org/berths. Put back", said)
+        said = self.ok("vault_write", path="how-to/boat.md", summary="The boat.", body="Paint the hull with varnish in the shade, two thin coats.")
+        self.assertTrue(said.endswith("\nNo note says this any more:\n- Never leave the brushes in water overnight.\nNo note has these any more: `varnish -2`, 2026-05-04\n"
+                                      "Put back what is still true (vault_edit)."), said)
         self.ok("vault_read", path="how-to/boat.md")
-        self.assertNotIn("no note has them", self.ok("vault_write", path="how-to/boat.md", summary="The boat.", body="Paint it, 35 minutes. See [[boat-berth]]."))
+        self.assertNotIn("any more", self.ok("vault_write", path="how-to/boat.md", summary="The boat.", body="In the shade, paint the hull with varnish: two thin coats."))
 
     def test_a_small_change_leaves_every_other_line(self):
         (self.root / "projects").mkdir()

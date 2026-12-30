@@ -253,6 +253,23 @@ def balance(vault, commits: list[str]) -> tuple[int, int, set[str]]:
     return sum((out - into).values()), sum((new - out).values()), notes
 
 
+def corrections(vault, commits: list[str], prefix: str) -> list[str]:
+    """The night's changes as git has them, one line each: [-what it said-]{+what it says+}. For whoever looks at them later,
+    since the agent's own report could leave one out."""
+    rows = []
+    for commit in reversed(commits):
+        title, *lines = git(vault, "show", "--format=%s", "-U0", "--word-diff=plain", "--no-color", commit, "--", "*.md").splitlines() or [""]
+        if not title.startswith("Edit "):                 # moved or listed: no word of it is new
+            rows.append(f"- {prefix}{title}")
+            continue
+        for line in lines:
+            marks = [mark.span() for mark in re.finditer(r"\[-.*?-\]|\{\+.*?\+\}", line)]
+            if marks and not line.startswith("updated: "):
+                start = max(0, marks[0][0] - 80)
+                rows.append(f"- {prefix}{title[5:]}: {'… ' * (start > 0)}{load('vault_start').short(line[start:marks[-1][1] + 60], 500)}")
+    return rows
+
+
 def take_back(vault, commits: list[str]) -> bool:
     mail = git(vault, "config", "user.email").strip()
     marked = mail if "+agent" in mail else mail.replace("@", "+agent@", 1)
@@ -275,7 +292,7 @@ def after(vaults: dict, state: dict, answer: str, today: date) -> int:
         good = bool(report) and not said.get("is_error")
     except (ValueError, AttributeError):
         said, report, cost, good = {}, "", 0.0, False
-    did = [] if good else [f"The agent did not finish ({one_line(report or said.get('subtype') or 'no answer')[:200]}); its list comes again"]
+    seen, did = [], [] if good else [f"The agent did not finish ({one_line(report or said.get('subtype') or 'no answer')[:200]}); its list comes again"]
     for name, start in run["start"].items():
         vault = vaults[name]
         vault.push()
@@ -283,6 +300,7 @@ def after(vaults: dict, state: dict, answer: str, today: date) -> int:
         if not commits:
             continue
         lost, gained, notes = balance(vault, commits)
+        seen += corrections(vault, commits, load("agent_vault").SHARED_PREFIX if name == "shared-vault" else "")
         changed = f"{len(notes)} notes of ~/{name} changed ({lost} words out, {gained} in)"
         if lost > LOST or gained > GAINED:
             good = False
@@ -294,6 +312,7 @@ def after(vaults: dict, state: dict, answer: str, today: date) -> int:
         state["until"] = run["until"]
     save(state)
     summary = "; ".join(did or ["No note had to change"]) + f"; {cost:.2f} units. {one_line(report.split(chr(10) * 2)[0])[:500]}"
+    report = "\n".join(["What git says changed:", *seen, ""] if seen else []) + f"\nThe agent's report:\n{report or '(none)'}"
     (STATE / "last.md").write_text(f"{today}: {summary}\n\n{report}\n")
     subprocess.run([str(DATABASE), "done", JOB, summary], env=dict(os.environ, AGENT_NAME="claude-code"), capture_output=True, timeout=60, check=False)
     print(f"{summary}\n\n{report}")

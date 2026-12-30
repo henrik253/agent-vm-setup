@@ -387,7 +387,8 @@ read, edit, write, move, index, log, archive, check. In the shell the same is
 and names the words that no passage holds. Of a note over 8 KB, reading shows the top and, by
 line, what the rest is about, so that an agent takes the part it needs. Every note has a
 header with a summary, the words that should find it (`ask`), tags and a date. An agent changes a sentence instead of
-writing a note again; when it does replace a note, the tool names the facts that got lost.
+writing a note again; when it does replace a note, the tool names the sentences and facts
+that no note holds any more.
 A long note is split by moving its sections word for word. Every change is a commit of
 that note only, joined with what others pushed. Nothing is deleted: what is no longer true
 goes to `archive/`.
