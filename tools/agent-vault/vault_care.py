@@ -5,6 +5,7 @@ when there is nothing, no agent starts.
   agent-vault care              the list for tonight: this VM's vault, on Sundays the shared vault of all VMs too
   agent-vault care --look       the same list, but nothing is remembered and nothing is pushed
   agent-vault care --days 14    look-ups of a longer time (7 days if left out)
+  agent-vault care --restore    on a new machine: Claude Code's own memory, from the copy in the vault
 
 Only this counts as work:
   split    a note over 8 KB that agents keep reading whole, when that wastes enough for the split to pay (at most 3 a night)
@@ -15,7 +16,9 @@ changed today (somebody may be writing them). What was on the list rests for a w
 does not start it again the next night.
 
 Commits that GitHub does not have yet are pushed here, without an agent; if that fails, the list says so. What was said in the
-chats goes into this machine's own record (agent-vault said --keep), because Claude Code deletes its session files.
+chats goes into this machine's own record (agent-vault said --keep), because Claude Code deletes its session files. And Claude
+Code's own memory (~/.claude/projects/*/memory), which nothing else saves, is copied into one file of the vault's repo; it is
+no note, so no search shows it.
 Exit code: 0 = there is work, 3 = none, 1 = this VM has no vault.
 """
 from __future__ import annotations
@@ -23,6 +26,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import re
 import sys
 from collections import defaultdict
 from datetime import date, timedelta
@@ -32,6 +36,7 @@ SPLIT_PAYS = 0.25           # units a week wasted on one note: a split costs abo
 SPLITS, WORDS, REPAIRS = 3, 8, 12          # at most this many a night
 REST_DAYS = 7
 STATE = Path.home() / ".local/state/vault-care/listed.json"
+PROJECTS, MEMORY = Path.home() / ".claude/projects", "assets/claude-memory.json"
 
 
 def load(name: str):
@@ -78,6 +83,40 @@ def work(vault, calls: list, in_vault: str, today: date) -> dict[str, list[tuple
     return found
 
 
+def home_folder() -> str:
+    """How Claude Code writes the home folder in the names under ~/.claude/projects; in the copy it is ~, since another machine's differs."""
+    return re.sub(r"[^A-Za-z0-9-]", "-", str(Path.home()))
+
+
+def copy_memory(vault, projects: Path) -> str:
+    now = {file.parent.parent.name.replace(home_folder(), "~", 1) + "/" + file.name: file.read_text(errors="replace")
+           for file in sorted(projects.glob("*/memory/*.md"))}
+    now = {name: text for name, text in now.items() if not load("agent_vault")._SECRETS.search(text)}
+    file = vault.root / MEMORY
+    before = json.loads(file.read_text()) if file.is_file() else {}
+    if not now or now == before:
+        return ""
+    file.parent.mkdir(exist_ok=True)
+    file.write_text(json.dumps(now, indent=1, ensure_ascii=False) + "\n")
+    return vault._commit("Copy of Claude Code's own memory", [MEMORY])
+
+
+def restore_memory(vault, projects: Path) -> int:
+    """The number of files written. A workspace that has a memory already keeps it as it is."""
+    file = vault.root / MEMORY
+    kept = json.loads(file.read_text()) if file.is_file() else {}
+    empty = {name.split("/")[0] for name in kept if not any((projects / name.split("/")[0].replace("~", home_folder(), 1) / "memory").glob("*.md"))}
+    written = 0
+    for name, text in kept.items():
+        folder, _, leaf = name.partition("/")
+        if folder in empty and re.fullmatch(r"~?[\w-]+", folder) and re.fullmatch(r"[\w.-]+\.md", leaf):
+            target = projects / folder.replace("~", home_folder(), 1) / "memory" / leaf
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(text)
+            written += 1
+    return written
+
+
 def rested(found: dict, listed: dict, today: date) -> dict:
     """The work without what was on the list in the last days, and no more than one night's."""
     since = (today - timedelta(days=REST_DAYS)).isoformat()
@@ -93,7 +132,7 @@ def text(found: dict) -> str:
 
 
 def main(args: list[str]) -> int:
-    if any(arg not in ("--look", "--days") and not arg.isdigit() for arg in args) or args[-1:] == ["--days"]:
+    if any(arg not in ("--look", "--days", "--restore") and not arg.isdigit() for arg in args) or args[-1:] == ["--days"]:
         print(__doc__, file=sys.stderr)
         return 1
     look, days = "--look" in args, int(args[args.index("--days") + 1]) if "--days" in args else 7
@@ -102,16 +141,21 @@ def main(args: list[str]) -> int:
     if not own.root.is_dir():
         print("This VM has no vault yet.", file=sys.stderr)
         return 1
+    if "--restore" in args:
+        written = restore_memory(own, PROJECTS)
+        print(f"Claude Code has its own memory back: {written} files." if written else "Nothing to restore: no copy, or there is a memory already.")
+        return 0
     vaults = {"vault": own, **({"shared-vault": own.shared()} if own.shared_root.is_dir() else {})}
     cost.CLOSED = own.closed()
-    calls, ratio, measured = cost.scan(days, Path.home() / ".claude/projects", {name: vault.root for name, vault in vaults.items()})
+    calls, ratio, measured = cost.scan(days, PROJECTS, {name: vault.root for name, vault in vaults.items()})
     totals = cost.summary(calls, ratio, measured, cost.size({name: vault.root for name, vault in vaults.items()}), days)
     if not look:
         cost.keep_days(totals, Path.home() / ".local/state/vault-cost/days.json", today.isoformat())
-        try:
-            load("vault_said").keep()
-        except (OSError, ValueError) as error:            # the care does not wait for it
-            print(f"What was said could not be kept: {error}", file=sys.stderr)
+        for what, keep in (("What was said", load("vault_said").keep), ("Claude Code's own memory", lambda: copy_memory(own, PROJECTS))):
+            try:
+                keep()
+            except (OSError, ValueError) as error:        # the care does not wait for it
+                print(f"{what} could not be kept: {error}", file=sys.stderr)
     try:
         listed = json.loads(STATE.read_text())
     except (OSError, ValueError):

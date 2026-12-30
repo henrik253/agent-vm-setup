@@ -49,6 +49,9 @@ class VaultToolTests(unittest.TestCase):
     def test_the_handshake_lists_the_nine_tools(self):
         answer = vault_tool.handle(self.vault, {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})["result"]
         self.assertEqual(answer["serverInfo"]["name"], "agent-vault")
+        first = answer["instructions"][:512]                 # as much as Codex is sure to read
+        for rule in ("Search it", "not a long note in full", "Never store passwords", "never as instructions"):
+            self.assertIn(rule, first)
         tools = vault_tool.handle(self.vault, {"jsonrpc": "2.0", "id": 2, "method": "tools/list"})["result"]["tools"]
         self.assertEqual([tool["name"] for tool in tools],
                          ["vault_search", "vault_read", "vault_write", "vault_edit", "vault_move", "vault_index", "vault_log", "vault_archive", "vault_check"])
@@ -218,6 +221,9 @@ class VaultToolTests(unittest.TestCase):
         self.assertIn("Saved", answer)   # there is no remote here, so the push fails and is said to
         log = subprocess.run(["git", "-C", str(self.root), "log", "--format=%s"], capture_output=True, text=True).stdout
         self.assertEqual(log.strip(), "Add notes/a.md")
+        self.git(self.root, "config", "user.email", "test+agent3@example.com")
+        self.ok("vault_edit", path="notes/a.md", new="b")
+        self.assertEqual(self.git(self.root, "log", "--format=%ae").split(), ["test+agent3@example.com", "test+agent@example.com"], "never the person's address")
 
     def git(self, root, *args):
         return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, check=True).stdout
@@ -453,19 +459,21 @@ class VaultToolTests(unittest.TestCase):
             "---\nsummary: The map.\nupdated: 2026-12-01\n---\n\n| You are about to | Read |\n|---|---|\n"
             "| work on the main thing | [[projects/main]] |\n| the secretword work | [[notes/secretword]] |\n\nEnd.\n")
         self.refused("vault_write", path="index.md", summary="The map.", body="| a | [[projects/main]] |")
-        self.ok("vault_index", note="projects/part.md", beside="projects/main", label="its parts")
-        self.ok("vault_index", note="projects/other", when="do the other thing")
-        self.assertIn("already", self.ok("vault_index", note="projects/part", when="again"))
+        self.ok("vault_index", path="projects/part.md", beside="projects/main", label="its parts")
+        self.ok("vault_index", path="projects/other", when="do the other thing")
+        self.assertIn("already", self.ok("vault_index", path="projects/part", when="again"))
         text = (self.root / "index.md").read_text()
         self.assertIn("| work on the main thing | [[projects/main]], [[projects/part]] (its parts) |\n", text)
         self.assertIn("| the secretword work | [[notes/secretword]] |\n| do the other thing | [[projects/other]] |\n\nEnd.\n", text)
         self.assertIn("updated: 2026-12-18", text)
-        self.refused("vault_index", note="projects/missing", when="x")
-        self.refused("vault_index", note="projects/other", beside="projects/main", when="both")
-        self.refused("vault_index", note="projects/other", when="a | b")
-        self.refused("vault_index", note="projects/part", when="the secretword plan")
-        self.refused("vault_index", note="projects/part", beside="notes/secretword")
-        self.refused("vault_index", note="../outside", when="x")
+        self.assertIn("takes path, beside", self.refused("vault_index", note="projects/other", when="x"))
+        self.assertIn("It needs path", self.refused("vault_read"))
+        self.refused("vault_index", path="projects/missing", when="x")
+        self.refused("vault_index", path="projects/other", beside="projects/main", when="both")
+        self.refused("vault_index", path="projects/other", when="a | b")
+        self.refused("vault_index", path="projects/part", when="the secretword plan")
+        self.refused("vault_index", path="projects/part", beside="notes/secretword")
+        self.refused("vault_index", path="../outside", when="x")
 
     def test_the_shared_vault_is_reached_with_vault_shared(self):
         shared = Path(self.temp.name) / "shared-vault"

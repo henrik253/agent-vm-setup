@@ -366,7 +366,8 @@ This gives the agents of the VM a memory of their own: `~/vault`, an Obsidian va
 folder of Markdown notes) in a git repo, with the private GitHub repo `agent-vm1-vault`
 as its remote, and tells each agent to read and keep it. It needs `gh` signed in and a
 git name and email in the VM. The shared database stays the place where the VMs
-coordinate. On a VM that was installed anew, the same command fetches the vault back.
+coordinate. On a VM that was installed anew, the same command fetches the vault back, and
+with it Claude Code's own memory, which the nightly care copies into the vault's repo.
 The VM's GitHub token must reach that repo: for a fine-grained token, add the repo
 under "Only select repositories" with "Contents: Read and write". If the token may not
 create repos, create it on the host first: `gh repo create agent-vm1-vault --private`.
@@ -406,7 +407,10 @@ agents keep reading whole, searches that did not show the note the agent then op
 broken links, notes without a header or without a way to them. Only when it finds some
 does an agent start. It moves sections, adds search words and repairs; it changes nothing
 that a note says and archives nothing. On Sundays the first VM to claim the week does the
-same for the shared vault. `agent-vault care --look` shows what it would do now.
+same for the shared vault. `agent-vault care --look` shows what it would do now. The same
+program pushes commits that GitHub does not have yet, adds what was said to this VM's record
+and copies Claude Code's own memory (`~/.claude/projects/*/memory`) to
+`assets/claude-memory.json` in the vault.
 
 **What it costs.** `agent-vault cost` shows what looking things up cost in the last 7 days
 (`--days 30` for longer) and how much of that was wasted: searches that found nothing or

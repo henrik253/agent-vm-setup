@@ -1,6 +1,7 @@
 """tools/agent-vault/vault_care.py: the list of work for the nightly care of the memory, on a vault in a temporary folder."""
 
 import importlib.util
+import json
 import subprocess
 import tempfile
 import unittest
@@ -69,6 +70,24 @@ class CareTests(unittest.TestCase):
         self.write("how-to/today.md", note(updated=TODAY.isoformat(), body="[[nowhere-else]]"))
         found = self.work()["repair"]
         self.assertEqual(found, ["broken_links how-to/lone.md: [[nowhere]]", "no_header how-to/lone.md", "not_in_index how-to/lone.md"])
+
+    def test_claudes_own_memory_is_copied_and_comes_back_on_a_new_machine(self):
+        home, projects = vault_care.home_folder(), self.root.parent / "projects"
+        for name, text in ((f"{home}-work/memory/MEMORY.md", "- [Boat](boat.md)\n"), (f"{home}-work/memory/boat.md", "He sails.\n"),
+                           (f"{home}-work/memory/key.md", "token ghp_abcdefghijklmnopqrstuvwxyz\n"), (f"{home}-work/chat.jsonl", "{}")):
+            (projects / name).parent.mkdir(parents=True, exist_ok=True)
+            (projects / name).write_text(text)
+        self.assertTrue(vault_care.copy_memory(self.vault, projects))
+        self.assertEqual(vault_care.copy_memory(self.vault, projects), "", "nothing new, no commit")
+        self.assertEqual(json.loads((self.root / vault_care.MEMORY).read_text()), {"~-work/MEMORY.md": "- [Boat](boat.md)\n", "~-work/boat.md": "He sails.\n"})
+        self.assertEqual(self.vault.find("sails", shared=False), [], "a copy is no note")
+        self.assertEqual(vault_care.restore_memory(self.vault, projects), 0, "there is a memory already")
+        new = self.root.parent / "new"
+        self.assertEqual(vault_care.copy_memory(self.vault, new), "", "an empty machine does not empty the copy")
+        self.assertEqual(vault_care.restore_memory(self.vault, new), 2)
+        self.assertEqual((new / f"{home}-work/memory/boat.md").read_text(), "He sails.\n")
+        (self.root / vault_care.MEMORY).write_text(json.dumps({"../../x/evil.md": "x", "~-work/../evil.md": "x"}))
+        self.assertEqual(vault_care.restore_memory(self.vault, self.root.parent / "other"), 0)
 
     def test_what_was_listed_rests_for_a_week_and_a_night_has_a_limit(self):
         found = {"split": [(f"n{i}.md", f"line {i}") for i in range(5)], "words": [], "repair": [("no_header a.md", "a.md has no header")]}

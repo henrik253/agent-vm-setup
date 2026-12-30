@@ -75,6 +75,26 @@ class VaultTest(unittest.TestCase):
         self.assertIn("keep this", text)
         self.assertEqual(text.count("## Your memory"), 1)
 
+    def test_what_agents_commit_is_told_from_what_the_person_commits(self):
+        subprocess.run(["git", "init", "-q", str(self.home / "shared-vault")], check=True)
+        for _ in range(2):                                              # a second run does not mark twice
+            self.assertEqual(self.run_script().returncode, 0)
+        for root in ("vault", "shared-vault"):
+            asked = [subprocess.run(["git", "-C", str(self.home / root), "config", what], env=self.env, capture_output=True, text=True).stdout.strip()
+                     for what in ("user.email", "user.name")]
+            self.assertEqual(asked, ["test+agent@example.com", "agent-vm9"])
+        authors = subprocess.run(["git", "-C", str(self.home / "vault"), "log", "--format=%ae"], env=self.env, capture_output=True, text=True).stdout.split()
+        self.assertEqual(set(authors), {"test+agent@example.com"})
+
+    def test_the_installed_tool_shows_the_start_page_and_brings_back_claudes_memory(self):
+        tool = self.home / ".local/bin/agent-vault"
+        tool.parent.mkdir(parents=True)
+        tool.write_text(f'#!/bin/sh\necho "$*" >>"{self.fake}/tool"\n')
+        tool.chmod(0o755)
+        self.assertEqual(self.run_script().returncode, 0)
+        subprocess.run(["bash", str(ENROLL), "--rules", "agent-vm9"], env=self.env, check=True, capture_output=True)
+        self.assertEqual((self.fake / "tool").read_text().splitlines(), ["start --install", "care --restore", "start --install"])
+
     def test_the_rules_alone_need_no_github_and_change_nothing_else(self):
         def rules():
             return subprocess.run(["bash", str(ENROLL), "--rules", "agent-vm9"], env=self.env, capture_output=True, text=True)

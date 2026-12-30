@@ -801,12 +801,8 @@ EOF
 exec /usr/bin/python3 -I "$lib/vault_cost.py" "\$@"
 EOF
   chmod +x "$bin/agent-vault-mcp" "$bin/agent-vault" "$bin/agent-vault-cost"
-  # The agents' standing rules, in a VM that has its vault and its database login already; and for
-  # Claude Code a start hook, which shows how things stand whenever a session starts or was summarized.
-  if [[ -d $HOME/vault/.git ]]; then
-    bash "$REPO_DIR/scripts/enroll-vm-vault.sh" --rules
-    "$bin/agent-vault" start --install || warn "the start page of the memory could not be put into ~/.claude/settings.json (agent-vault start --install)"
-  fi
+  # The agents' standing rules and Claude Code's start page, in a VM that has its vault already.
+  if [[ -d $HOME/vault/.git ]]; then bash "$REPO_DIR/scripts/enroll-vm-vault.sh" --rules; fi
   if [[ -s $HOME/.config/agent-vm/db.env ]]; then bash "$REPO_DIR/scripts/enroll-vm-db.sh" --rules; fi
 }
 
