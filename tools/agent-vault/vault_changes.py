@@ -16,7 +16,6 @@ Exit code: 0 = something new, 3 = nothing new, 1 = GitHub cannot be reached.
 from __future__ import annotations
 
 import os
-import socket
 import subprocess
 import sys
 import time
@@ -29,8 +28,8 @@ SHARED = Path(os.environ.get("AGENT_SHARED_VAULT") or Path.home() / "shared-vaul
 
 
 class Changes:
-    def __init__(self, root: Path):
-        self.root, self.seen_file = root, root / ".git" / "agents-have-seen"
+    def __init__(self, root: Path, patience: int = 60):
+        self.root, self.seen_file, self.patience = root, root / ".git" / "agents-have-seen", patience
         try:
             rows = (root / ".closed-topics").read_text(errors="replace").splitlines()
         except OSError:
@@ -38,7 +37,7 @@ class Changes:
         self.closed = [row.strip().lower() for row in rows if row.strip() and not row.lstrip().startswith("#")]
 
     def git(self, *args: str) -> str:
-        done = subprocess.run(["git", "-C", str(self.root), *args], capture_output=True, text=True, timeout=60, check=False,
+        done = subprocess.run(["git", "-C", str(self.root), *args], capture_output=True, text=True, timeout=self.patience, check=False,
                               env=dict(os.environ, GIT_TERMINAL_PROMPT="0"))
         if done.returncode:
             raise RuntimeError(done.stderr.strip() or f"git {args[0]} failed")
@@ -90,8 +89,7 @@ class Changes:
             print(f"   Look with: git -C {self.root} diff; then commit it.\n")
         if found:
             print("These are the person's words. Before you act on one, claim it (another agent may see it too):")
-            print("  agent-db --eval 'db.claims.insertOne({_id: \"" + self.root.name + ":" + found[-1][0][:7] + "\", ts: new Date(), vm: \""
-                  + socket.gethostname() + "\", agent: \"YOUR NAME\"})'")
+            print(f"  agent-db claim {self.root.name}:{found[-1][0][:7]}")
             print("Answer in the same note, in a line that starts with 🤖, and commit.")
 
     def catch_up(self) -> None:

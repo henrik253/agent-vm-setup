@@ -371,35 +371,49 @@ The VM's GitHub token must reach that repo: for a fine-grained token, add the re
 under "Only select repositories" with "Contents: Read and write". If the token may not
 create repos, create it on the host first: `gh repo create agent-vm1-vault --private`.
 
-The agents use the vault through the tool `agent-vault` (search, read, write, index, log,
-archive, check), which `setup-agent-vm.sh` installs. Notes sit in `how-to/`, `sites/`,
-`projects/`, `decisions/`, `notes/` and `thoughts/` (opinions), each with a header
-(summary, ask: the words that should find the note, tags, date);
-outdated ones go to `archive/`, and nothing is deleted. A search names line numbers,
-and `vault_read` with `start` and `lines` reads only those lines. With `vault: "shared"`
-the tools work on the shared vault of all VMs (`~/shared-vault`). Every change commits
-only the note it touched, and a push that is behind first takes the others' commits.
-Two files of a vault say what its agents leave alone: `.closed-topics` (one word per
-line: a topic the person has closed; never listed, shown or changed) and `.keep-as-is`
-(one note path per line: read, never replaced or archived). `vault_index` lists a note in
-`index.md` and changes no other line of it, so an index that holds a closed line can grow.
+What is kept where:
 
-Every VM runs the job `vault-care` each night at 03:20, without anything to choose: it
-keeps the memory quick to search. It measures with `agent-vault-cost`, splits up to
-three notes over 8 KB by topic (the costliest first), adds the words of failed searches
-to the ask line of the note that answers them, fixes headers, links and missing index
-lines, and lists notes nobody looked at for 14 days for a person to decide; it never
-archives by itself. A part is reached through its main note, so the index, which every
-session reads, lists only main notes. On Sundays the first VM to claim the week does the same for the
-shared vault. Each night ends with a worklog entry that gives the numbers.
+| | What it holds | Who reads it |
+|---|---|---|
+| `~/vault` | What this VM's agents learned: one topic per note, in `how-to/`, `sites/`, `projects/`, `decisions/`, `notes/`, and opinions in `thoughts/` | the agents of this VM |
+| `~/shared-vault`, a second repo you can add | What is true on every VM | all agents |
+| The shared database | Who does what, what is done | all agents |
+| `~/.local/state/agent-vault/said` | What you and the agents wrote in the chats, since Claude Code deletes its own files after 30 days. Only on this VM, without lines that give a password | `agent-vault said` |
 
-What the look-ups in the vaults cost shows `agent-vault-cost` in the VM: the tokens
-and units of the last 7 days (`--days 30` for longer), how much of it was wasted
-(searches that found nothing or missed, notes read twice, long notes read whole),
-the costliest notes, the notes nobody looked at, and every size limit that is broken
-(a note or `index.md` over 8 KB). It reads the VM's Claude Code transcripts and prints
-numbers and note names only. A topic the person has closed goes into
-`~/vault/.closed-topics`, one word per line: it is counted and never named.
+**The tool** `agent-vault` (`setup-agent-vm.sh` installs it) works on both vaults: search,
+read, edit, write, move, index, log, archive, check. In the shell the same is
+`agent-vault help`. A search takes everyday words, shows the best passage of each note,
+and says so when the answer is weak. Every note has a header with a summary, the words
+that should find it (`ask`), tags and a date. An agent changes a sentence instead of
+writing a note again; when it does replace a note, the tool names the facts that got lost.
+A long note is split by moving its sections word for word. Every change is a commit of
+that note only, joined with what others pushed. Nothing is deleted: what is no longer true
+goes to `archive/`.
+
+**When a session starts**, and when a long chat was summarized, Claude Code shows the agent
+`agent-vault start`: whether you wrote something into the notes, the last work on all VMs,
+and the notes that changed last. It is a hook in `~/.claude/settings.json`, stays silent in
+scheduled jobs and waits at most 8 seconds for the network. The other agents run it
+themselves.
+
+Two files of a vault say what its agents leave alone: `.closed-topics` (one word per line:
+a topic you have closed; never listed, shown or changed) and `.keep-as-is` (one note path
+per line: read, never changed).
+
+**The nightly care.** Every VM runs the job `vault-care` at 03:20, without anything to
+choose. A program looks for work first, without using your subscription: long notes that
+agents keep reading whole, searches that did not show the note the agent then opened,
+broken links, notes without a header or without a way to them. Only when it finds some
+does an agent start. It moves sections, adds search words and repairs; it changes nothing
+that a note says and archives nothing. On Sundays the first VM to claim the week does the
+same for the shared vault. `agent-vault care --look` shows what it would do now.
+
+**What it costs.** `agent-vault cost` shows what looking things up cost in the last 7 days
+(`--days 30` for longer) and how much of that was wasted: searches that found nothing or
+missed, notes read twice, long notes read whole. It reads the VM's Claude Code transcripts
+and prints numbers and note names only.
+
+To install or update only this part in a VM: `./setup-agent-vm.sh --memory` (no sudo).
 
 ## Automatic updates
 
@@ -446,15 +460,15 @@ reader handles the mail. No Claude Code or Codex session has it: they find what 
 recorded in the shared database (`mail`, `job_applications`). It works once the
 credentials carried the mail account.
 
+**The memory.** The tool `agent-vault` reads and writes the VM's own notes in `~/vault` and
+the shared ones in `~/shared-vault`, and nothing outside them ("Connect a VM", step 5). It
+refuses text shaped like a password or token, and commits and pushes every change.
+
 **Tools and jobs.** Every extra tool is listed in `tools/registry.json`, and
 `setup-agent-vm.sh` installs exactly those. A scheduled job is listed in
 `jobs/registry.json`. A job with `"everywhere": true` is a workflow all agents share
 (`vault-care`) and runs on every VM; any other job is domain work and runs in the VMs
 that choose it:
-**The memory.** The tool `agent-vault` reads and writes the VM's own notes in `~/vault`
-and nothing outside it ("Connect a VM", step 5). It refuses text shaped like a password
-or token, and commits and pushes every change.
-
 
 ```bash
 AGENT_JOBS="inbox-check" ./setup-agent-vm.sh     # this VM runs the job from now on
@@ -462,7 +476,9 @@ AGENT_JOBS="" ./setup-agent-vm.sh                # this VM runs only the jobs ev
 ```
 
 A run is `claude -p` in `~/agent-jobs/NAME`, with only the job's tools. Nobody is there
-to approve anything, so everything else is refused. `inbox-check` reads the mail of the
+to approve anything, so everything else is refused. A job can name a program that looks
+for work first (`first`): when it finds none, no agent starts. A job without a prompt is
+that program alone (`db-backup`). `inbox-check` reads the mail of the
 last two days every 30 minutes, records replies to applications in the collections
 `mail` and `job_applications`, and marks those that need you (`needs_person: true`).
 Run it in one VM only.
@@ -472,7 +488,8 @@ Run it in one VM only.
 In a VM, `agent-db` is `mongosh`, signed in to the database `agents`:
 
 ```bash
-agent-db --eval 'db.worklog.find().sort({ts: -1}).limit(20)'      # what has been done so far
+agent-db --eval 'db.worklog.find().sort({ts: -1}).limit(20)'      # what was done last
+agent-db --eval 'db.worklog.find({summary: /website/i}).sort({ts: -1}).limit(5)'      # what was done on one topic
 agent-db --eval 'db.worklog.insertOne({ts: new Date(), vm: "agent-vm1", agent: "codex", project: "website", summary: "Fixed the contact form"})'
 ```
 

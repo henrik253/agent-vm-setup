@@ -776,7 +776,7 @@ setup_vault_tool() {
 install_vault_tool() {
   local lib="$HOME/.local/lib/agent-tools" bin="$HOME/.local/bin" part
   install -d -m 0755 "$lib" "$bin"
-  for part in agent_vault vault_changes vault_said vault_cost vault_care; do
+  for part in agent_vault vault_start vault_changes vault_said vault_cost vault_care; do
     install -m 0644 "$REPO_DIR/tools/agent-vault/$part.py" "$lib/$part.py"
   done
   cat >"$bin/agent-vault-mcp" <<EOF
@@ -801,8 +801,12 @@ EOF
 exec /usr/bin/python3 -I "$lib/vault_cost.py" "\$@"
 EOF
   chmod +x "$bin/agent-vault-mcp" "$bin/agent-vault" "$bin/agent-vault-cost"
-  # The agents' standing rules, in a VM that has its vault and its database login already.
-  if [[ -d $HOME/vault/.git ]]; then bash "$REPO_DIR/scripts/enroll-vm-vault.sh" --rules; fi
+  # The agents' standing rules, in a VM that has its vault and its database login already; and for
+  # Claude Code a start hook, which shows how things stand whenever a session starts or was summarized.
+  if [[ -d $HOME/vault/.git ]]; then
+    bash "$REPO_DIR/scripts/enroll-vm-vault.sh" --rules
+    "$bin/agent-vault" start --install || warn "the start page of the memory could not be put into ~/.claude/settings.json (agent-vault start --install)"
+  fi
   if [[ -s $HOME/.config/agent-vm/db.env ]]; then bash "$REPO_DIR/scripts/enroll-vm-db.sh" --rules; fi
 }
 

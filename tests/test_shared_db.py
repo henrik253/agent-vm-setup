@@ -21,7 +21,8 @@ END = "<!-- agent-vm-setup shared database: end -->"
 FAKE_MONGOSH = '''#!/usr/bin/env python3
 import json, os, pathlib, sys
 with (pathlib.Path(os.environ["HOME"]) / "mongosh-calls.jsonl").open("a") as stream:
-    stream.write(json.dumps({"args": sys.argv[1:], "stdin": sys.stdin.read()}) + "\\n")
+    stream.write(json.dumps({"args": sys.argv[1:], "stdin": sys.stdin.read(),
+                             "said": {key: os.environ.get(key) for key in ("TODO", "WHO", "FIRST", "REST")}}) + "\\n")
 if os.environ.get("FAKE_DB_DOWN"):
     print("MongoServerSelectionError: OUTPUT-THAT-MUST-NOT-BE-LOGGED", file=sys.stderr)
     sys.exit(1)
@@ -64,14 +65,36 @@ class EnrollVmTests(unittest.TestCase):
         path = self.home / "mongosh-calls.jsonl"
         return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
 
-    def test_the_rules_alone_write_nothing_to_the_database(self):
+    def test_the_rules_alone_refresh_the_command_and_write_nothing_to_the_database(self):
         result = subprocess.run([BASH, str(ENROLL), "--rules", "agent-vm1"], env=self.env, capture_output=True, text=True, check=False)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse((self.home / "mongosh-calls.jsonl").exists())
-        self.assertFalse((self.home / ".local/bin/agent-db").exists())
+        self.assertTrue(os.access(self.home / ".local/bin/agent-db", os.X_OK))      # the rules name what this version of it can do
+        self.assertNotIn(PASSWORD, (self.home / ".local/bin/agent-db").read_text())
         for path in self.agent_files:
             self.assertIn("This VM is `agent-vm1`", path.read_text())
             self.assertNotIn(PASSWORD, path.read_text())
+
+    def test_the_short_ways_pass_words_as_data_and_everything_else_to_mongosh(self):
+        subprocess.run([BASH, str(ENROLL), "--rules", "agent-vm1"], env=self.env, capture_output=True, check=True)
+
+        def run(*args, **env):
+            return subprocess.run([BASH, str(self.home / ".local/bin/agent-db"), *args], env={**self.env, **env}, stdin=subprocess.DEVNULL,
+                                  capture_output=True, text=True, check=False).returncode
+        nasty = "it's `done`\"); db.worklog.drop(); (\"$HOME"
+        self.assertEqual(run("done", "Rest rudel", nasty, "and more", CLAUDECODE="1"), 0)
+        self.assertEqual(run("log", "two", "words", CODEX_HOME="x"), 0)
+        self.assertEqual(run("claim", "a:b", AGENT_NAME="antigravity"), 0)
+        self.assertEqual(run("--eval", "1 + 1", "--json=relaxed"), 0)
+        done, log, claim, other = self.calls()
+        self.assertEqual(done["said"], {"TODO": "done", "WHO": "claude-code", "FIRST": "Rest rudel", "REST": nasty + " and more"})
+        self.assertNotIn("drop", " ".join(done["args"]))                           # what is said never becomes part of the program
+        self.assertEqual(log["said"], {"TODO": "log", "WHO": "codex", "FIRST": "two", "REST": "words"})
+        self.assertEqual((claim["said"]["FIRST"], claim["said"]["WHO"]), ("a:b", "antigravity"))
+        self.assertEqual(other["args"], [URI, "--quiet", "--eval", "1 + 1", "--json=relaxed"])
+        for wrong in (("done", "project"), ("done",), ("claim",), ("claim", "a", "b")):
+            self.assertEqual(run(*wrong), 1, wrong)
+        self.assertEqual(len(self.calls()), 4)
 
     def test_enrolls_when_fed_over_stdin(self):
         result = self.enroll()
@@ -85,7 +108,7 @@ class EnrollVmTests(unittest.TestCase):
         for path in self.agent_files:
             text = path.read_text()
             self.assertIn("This VM is `agent-vm1`", text)
-            self.assertIn('vm: "agent-vm1"', text)
+            self.assertIn("agent-db log WORDS", text)
             self.assertTrue(text.rstrip().endswith(END))
         self.assertFalse(self.old_skill.exists())
         self.assertNotIn(PASSWORD, result.stdout + result.stderr + "".join(p.read_text() for p in self.agent_files))

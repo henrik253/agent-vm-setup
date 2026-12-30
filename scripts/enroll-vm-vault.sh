@@ -119,8 +119,8 @@ shared database.
 
 Use it through the tool \`agent-vault\`, or the command of that name: \`agent-vault help\`.
 
-- **First thing in a session:** \`agent-vault changes\` shows what the person has written
-  into the notes. It is meant for you.
+- **A session starts** with how things stand: \`agent-vault start\`, if it was not shown to you.
+  What the person has written into the notes (\`agent-vault changes\`) is meant for you.
 - **Search before you work and before you write:** \`vault_search\` with everyday words. The
   passages it shows are mostly the answer; for more, read the lines it names
   (\`vault_read\` with \`start\` and \`lines\`), since every line you read is paid for again with

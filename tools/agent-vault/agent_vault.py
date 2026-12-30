@@ -1082,7 +1082,7 @@ def serve(stdin=sys.stdin, stdout=sys.stdout, vault: Vault | None = None) -> Non
 
 # ---------------------------------------------------------------------- in the shell
 
-PROGRAMS = {"changes": "vault_changes.py", "said": "vault_said.py", "cost": "vault_cost.py", "care": "vault_care.py"}      # files beside this one
+PROGRAMS = {"start": "vault_start.py", "changes": "vault_changes.py", "said": "vault_said.py", "cost": "vault_cost.py", "care": "vault_care.py"}      # files beside this one
 
 SHELL = """agent-vault: the memory of the agents in this VM (~/vault) and of all VMs (~/shared-vault), in the shell.
 
@@ -1090,7 +1090,8 @@ SHELL = """agent-vault: the memory of the agents in this VM (~/vault) and of all
   agent-vault read NOTE [LINE [LINES]]   a note, or a part of it
   agent-vault list [FOLDER]              the notes with their summaries
   agent-vault check [shared]             what needs tidying
-  agent-vault changes                    what the person has changed in the notes (run it first in every session; --help)
+  agent-vault start                      how things stand: the last work on all VMs, the notes that changed last
+  agent-vault changes                    what the person has changed in the notes (--help)
   agent-vault said                       what was said in the chats of this VM (--help)
   agent-vault cost                       what the look-ups cost and how much of it is wasted (--help)
   agent-vault care --look                what the nightly care would do now (--help)

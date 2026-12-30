@@ -45,7 +45,7 @@ class ReleaseTests(unittest.TestCase):
         self.assertIn("agent-vault find WORDS", self.run_here("agent-vault").stdout)
         self.assertRegex(self.run_here("agent-vault-mcp", "--version").stdout, r"^\d+\.\d+\.\d+$")
         self.assertIn("No vault look-ups", self.run_here("agent-vault-cost").stdout)
-        for part in ("changes", "care", "said"):
+        for part in ("start", "changes", "care", "said"):
             self.assertNotIn("No such file", self.run_here("agent-vault", part, "--help").stderr, part)
         job = json.loads((self.home / ".config/agent-jobs/vault-care.json").read_text())
         for command in job["commands"]:
@@ -53,6 +53,7 @@ class ReleaseTests(unittest.TestCase):
         self.assertIn("enable --now agent-job-vault-care.timer", (self.home / "asked").read_text())
         self.assertNotIn("sudo", (self.home / "asked").read_text())
         self.assertFalse((self.home / ".claude/CLAUDE.md").exists(), "no vault here, so no rules about one")
+        self.assertFalse((self.home / ".claude/settings.json").exists(), "and nothing to show when a session starts")
 
     def test_the_agents_rules_come_with_it_where_the_vault_and_the_login_are(self):
         subprocess.run(["git", "init", "-q", str(self.home / "vault")], check=True)
@@ -68,6 +69,10 @@ class ReleaseTests(unittest.TestCase):
         self.assertTrue(text.startswith("# Mine\n"))
         self.assertEqual((text.count("## Your memory"), text.count("## Shared database")), (1, 1))
         self.assertIn("## Your memory", (self.home / ".codex/AGENTS.md").read_text())
+        [entry] = json.loads((self.home / ".claude/settings.json").read_text())["hooks"]["SessionStart"]
+        page = subprocess.run(["bash", "-c", entry["hooks"][0]["command"]], env=self.env, input='{"source": "startup"}', capture_output=True, text=True, timeout=60)
+        self.assertEqual((page.returncode, page.stderr), (0, ""))
+        self.assertIn("agent-vault find", page.stdout)
 
 
 if __name__ == "__main__":

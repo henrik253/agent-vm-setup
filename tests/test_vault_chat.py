@@ -1,9 +1,11 @@
-"""tools/agent-vault/vault_changes.py and vault_said.py: what the person changed in the notes, and what was said in the chats."""
+"""tools/agent-vault/vault_changes.py, vault_start.py and vault_said.py: what the person changed in the notes, what a session is
+shown when it starts, and what was said in the chats."""
 
 import contextlib
 import importlib.util
 import io
 import json
+import os
 import subprocess
 import tempfile
 import unittest
@@ -21,7 +23,7 @@ def load(name):
     return module
 
 
-changes, said = load("vault_changes"), load("vault_said")
+changes, start, said = load("vault_changes"), load("vault_start"), load("vault_said")
 
 
 def output(function, *args):
@@ -85,6 +87,48 @@ class ChangesTests(unittest.TestCase):
         self.git(self.phone, "commit", "-qm", "his", mail="person@example.com")
         self.git(self.phone, "push", "-q")
         self.assertIn("pull --rebase", output(changes.main)[1])
+
+    def test_a_session_starts_with_how_things_stand_and_uses_up_no_news(self):
+        output(changes.main)
+        (self.phone / "a.md").write_text("one\nplease do it differently\n")
+        self.git(self.phone, "commit", "-qam", "his comment", mail="person@example.com")
+        self.git(self.phone, "push", "-q")
+        home = self.vault.parent
+        (home / ".local/bin").mkdir(parents=True)
+        (home / ".local/bin/agent-db").write_text("#!/usr/bin/env bash\n[[ $1 == log ]] || exit 1\necho '2026-12-29 22:00 vm2 codex, boat: painted it'\necho '2026-12-29 21:00 vm2 codex, x: about secretword'\n")
+        (home / ".local/bin/agent-db").chmod(0o755)
+        for day, name in ((28, "old"), (29, "boat")):
+            (self.vault / "projects").mkdir(exist_ok=True)
+            (self.vault / f"projects/{name}.md").write_text(f"---\nsummary: Where the {name} stands.\nupdated: 2026-12-{day}\n---\n\nx\n")
+        env = {**os.environ, "HOME": str(home), "AGENT_VAULT": str(self.vault), "AGENT_SHARED_VAULT": str(home / "none")}
+
+        def run(*args, cwd="/somewhere"):
+            return subprocess.run(["python3", "-I", str(ROOT / "tools/agent-vault/vault_start.py"), *args], env=env, capture_output=True, text=True,
+                                  input=json.dumps({"cwd": cwd, "source": "compact"}), check=True).stdout
+        text = run("--hook")
+        self.assertEqual(text, run())
+        self.assertIn('1 commit, the last on', text)
+        self.assertIn('"his comment"', text)
+        self.assertIn("vm2 codex, boat: painted it", text)
+        self.assertLess(text.index("projects/boat.md"), text.index("projects/old.md"))
+        self.assertNotIn("secretword", text)
+        self.assertEqual(output(changes.main)[0], 0)                                    # the news is still there for the agent
+        self.assertEqual(run("--hook", cwd=str(home / "agent-jobs/tidy")), "")
+        self.vault.rename(home / "gone")
+        self.assertEqual(run("--hook"), "\n")
+
+    def test_the_start_hook_is_added_once_beside_others(self):
+        file = self.vault.parent / "settings.json"
+        file.write_text(json.dumps({"theme": "dark", "hooks": {"SessionStart": [{"matcher": "clear", "hooks": [{"type": "command", "command": "mine"}]}],
+                                                              "Stop": [{"hooks": []}]}}))
+        file.chmod(0o600)
+        start.install(file)
+        first = file.read_text()
+        start.install(file)
+        self.assertEqual(file.read_text(), first)
+        data = json.loads(first)
+        self.assertEqual([entry["hooks"][0]["command"] for entry in data["hooks"]["SessionStart"]], ["mine", start.COMMAND])
+        self.assertEqual((data["theme"], data["hooks"]["Stop"], file.stat().st_mode & 0o777), ("dark", [{"hooks": []}], 0o600))
 
 
 class SaidTests(unittest.TestCase):

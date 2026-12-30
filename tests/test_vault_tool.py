@@ -555,7 +555,7 @@ class VaultCatalogTests(unittest.TestCase):
 
     def test_the_care_job_moves_text_and_never_rewrites_archives_or_opens_a_closed_topic(self):
         prompt = next(job for job in JOBS if job["name"] == "vault-care")["prompt"]
-        self.assertIn('db.claims.insertOne({_id: "shared-vault:care:"', prompt)
+        self.assertIn("agent-db claim shared-vault:care:DATE", prompt)
         self.assertIn("never write a note's text again to split it", prompt)
         self.assertNotIn("vault_write", prompt)
         self.assertIn("Do not archive, and do not change what a note says", prompt)
