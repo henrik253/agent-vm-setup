@@ -49,7 +49,7 @@
       "kind": "mcp",
       "scope": "agents",
       "command": "agent-vault-mcp",
-      "summary": "This VM's own memory, an Obsidian vault in ~/vault, and the shared vault of all VMs in ~/shared-vault: vault_search finds the passage that answers a question in both, vault_read, vault_edit (part of a note), vault_write (a whole one), vault_index, vault_log, vault_archive and vault_check.",
+      "summary": "This VM's own memory, an Obsidian vault in ~/vault, and the shared vault of all VMs in ~/shared-vault: vault_search finds the passage that answers a question in both and says when the answer is weak, vault_read, vault_edit (part of a note), vault_write (a whole one), vault_move (sections to another note, word for word), vault_index, vault_log, vault_archive and vault_check.",
       "access": "Reads and writes Markdown notes inside ~/vault and ~/shared-vault and nothing outside them. Never deletes: old notes go to archive/, and git keeps every version. Replaces a note only as this session has read it. Refuses text shaped like a password or token, topics the person has closed (.closed-topics) and notes that are kept as they are (.keep-as-is).",
       "agents": [
         "claude-code",
@@ -63,13 +63,13 @@
       "kind": "command",
       "scope": "agents",
       "command": "agent-vault",
-      "summary": "The same memory in the shell, for helper agents and scripts: agent-vault find WORDS, read, list, check, log, and any tool of agent-vault with call. Also agent-vault changes (what the person changed in the notes) and agent-vault said (what was said in this VM's chats).",
-      "access": "As agent-vault; besides, changes fetches the vaults from GitHub, and said reads this VM's Claude Code session files and prints only what the person and the agent wrote.",
+      "summary": "The same memory in the shell, for helper agents and scripts: agent-vault find WORDS, read, list, check, log, and any tool of agent-vault with call. Also agent-vault changes (what the person changed in the notes), agent-vault said (what was said in this VM's chats) and agent-vault care (what the nightly job should tidy).",
+      "access": "As agent-vault; besides, changes fetches the vaults from GitHub, and said reads this VM's Claude Code session files, prints only what the person and the agent wrote, and keeps that in ~/.local/state/agent-vault/said (this user only, without lines that give a password), since Claude Code deletes its files after 30 days.",
       "agents": [
         "claude-code",
         "codex"
       ],
-      "source": "tools/agent-vault/agent_vault.py, vault_changes.py and vault_said.py in this repo"
+      "source": "tools/agent-vault/agent_vault.py, vault_changes.py, vault_said.py and vault_care.py in this repo"
     },
     {
       "name": "agent-vault-cost",

@@ -65,10 +65,10 @@ Every agent on every agent VM shares one MongoDB database, \`agents\`, which run
 host. Use it to find out what other agents have already done and to record what you
 did, so that work is neither repeated nor lost. This VM is \`$vm\`.
 
-- \`agent-db\` is \`mongosh\`, already signed in: \`agent-db --eval 'JAVASCRIPT'\`. Add
-  \`--json=relaxed\` for JSON output.
-- Before you start work that another agent may have touched, read the latest entries:
-  \`agent-db --eval 'db.worklog.find().sort({ts: -1}).limit(20)'\`
+- \`agent-db\` is \`mongosh\`, already signed in: \`agent-db --eval 'JAVASCRIPT'\`. For JSON
+  output add \`--json=relaxed\` and end a \`find\` with \`.toArray()\`.
+- Before you start work that another agent may have touched, look for it by its topic:
+  \`agent-db --eval 'db.worklog.find({\$or: [{project: /TOPIC/i}, {summary: /TOPIC/i}]}, {_id: 0}).sort({ts: -1}).limit(5)'\`
 - When you finish a piece of work, add one entry. \`agent\` is your own name
   (claude-code, codex or antigravity):
   \`agent-db --eval 'db.worklog.insertOne({ts: new Date(), vm: "$vm", agent: "YOUR NAME", project: "REPO OR TOPIC", summary: "WHAT YOU DID"})'\`

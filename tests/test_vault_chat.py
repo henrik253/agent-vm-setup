@@ -103,7 +103,7 @@ class SaidTests(unittest.TestCase):
                 {"type": "attachment", "timestamp": ago(2), "attachment": {"type": "queued_command", "prompt": "and the door"}},
                 {"type": "assistant", "timestamp": ago(1), "isSidechain": True, "message": {"content": "a helper"}}]
         (self.base / "chat.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows))
-        for name, value in (("SESSIONS", self.base), ("VAULT", self.base)):
+        for name, value in (("SESSIONS", self.base), ("VAULT", self.base), ("KEPT", self.base / "state/said")):
             patch = unittest.mock.patch.object(said, name, value)
             patch.start()
             self.addCleanup(patch.stop)
@@ -123,6 +123,27 @@ class SaidTests(unittest.TestCase):
         self.assertNotIn("The lamp is fixed", text)
         self.assertIn("kettle", output(said.main, "--days", "9", "--all-chats", "--find", "Kettle", "wish")[1])
         self.assertEqual(output(said.main, "--find", "kettle")[0], 3)
+
+    def test_the_record_keeps_the_words_when_the_session_file_is_gone(self):
+        chat = self.base / "chat.jsonl"
+        now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        said_now = ["the password for the shed:\n\nhunter2\nplease paint it", "take ghp_" + "a" * 36 + "\nand the roof", "x" * 9000]
+        with chat.open("a") as file:
+            file.writelines(json.dumps({"type": "user", "timestamp": now, "message": {"content": text}}) + "\n" for text in said_now)
+        before = output(said.main, "--days", "9", "--all-chats")[1]
+        self.assertIn("7 new messages", output(said.main, "--keep")[1])
+        self.assertIn("0 new messages", output(said.main, "--keep")[1])
+        self.assertEqual(before, output(said.main, "--days", "9", "--all-chats")[1])            # nothing is shown twice
+        chat.unlink()
+        self.assertIn("kettle", output(said.main, "--days", "9", "--all-chats", "--find", "kettle")[1])
+        self.assertEqual(output(said.main, "--days", "1", "--all-chats", "--find", "kettle")[0], 3)
+        files = [file for file in (self.base / "state/said").iterdir()]
+        kept = "".join(file.read_text() for file in files)
+        for wanted in ("please paint it", "and the roof", "x" * 4000):
+            self.assertIn(wanted, kept)
+        for unwanted in ("hunter2", "ghp_", "secretword", "x" * 4001):
+            self.assertNotIn(unwanted, kept)
+        self.assertEqual({file.stat().st_mode & 0o077 for file in files if file.suffix == ".jsonl"}, {0})
 
 
 if __name__ == "__main__":

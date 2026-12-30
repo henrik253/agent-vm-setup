@@ -499,18 +499,35 @@ class VaultToolTests(unittest.TestCase):
         self.assertNotIn("the word", found)
         self.assertIn("the word", self.ok("vault_read", path="sites/job-accounts.md"))
 
+    def test_a_search_shows_one_passage_of_each_note_and_says_when_the_answer_is_weak(self):
+        self.ok("vault_write", path="notes/boat.md", summary="The boat.", body="# Boat\n\n- the anchor is rusty\n- the anchor chain has thirty links\n- the sail is blue")
+        self.ok("vault_write", path="notes/house.md", summary="The house.", body="# House\n\n- an anchor hangs over the door")
+        found = self.ok("vault_search", query="anchor chain links")
+        self.assertEqual((found.count("notes/boat.md:"), found.count("notes/house.md:")), (1, 1))
+        self.assertIn("notes/boat.md:10  (Boat)\n- the anchor chain has thirty links\n", found)
+        self.assertIn("notes/boat.md:9  (Boat)\n- the anchor is rusty\nalso line 10\n", self.ok("vault_search", query="anchor"))
+        self.assertNotIn("WEAK ANSWER", found)
+        weak = self.ok("vault_search", query="anchor windlass motor voltage")
+        self.assertIn("WEAK ANSWER: the best passage has nothing on windlass, motor, voltage.", weak)
+        self.assertEqual(self.ok("vault_search", query="house").split("\n\n")[1].split(":")[0], "notes/house.md")   # by its name
+
     def test_the_same_tools_work_in_the_shell(self):
         def run(*args, stdin=""):
             out, err = io.StringIO(), io.StringIO()
+            here = vault_tool.Vault(self.root, today=lambda: self.day, git=False)       # each command is a process of its own
             with unittest.mock.patch.object(vault_tool.sys, "stdin", io.StringIO(stdin)), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-                code = vault_tool.shell(list(args), self.vault)
+                code = vault_tool.shell(list(args), here, Path(self.temp.name) / "state/read.json")
             return code, out.getvalue() + err.getvalue()
         self.assertEqual(run("call", "vault_write", "-", stdin=json.dumps({"path": "notes/kettle.md", "summary": "The kettle.", "body": "- it stands left"}))[0], 0)
         self.assertEqual(run("find", "where", "is", "the", "kettle"), (0, "notes/kettle.md:7  ()\n- it stands left\n"))
         self.assertEqual(run("find", "zebra")[0], 3)
         self.assertEqual(run("read", "notes/kettle.md", "7", "1"), (0, "notes/kettle.md, lines 7 to 7 of 8:\n- it stands left\n"))
         self.assertEqual(run("call", "vault_edit", '{"path": "notes/kettle.md", "old": "left", "new": "right"}')[0], 0)
+        (self.root / "notes/kettle.md").write_text((self.root / "notes/kettle.md").read_text() + "- somebody else's line\n")
+        again = json.dumps({"path": "notes/kettle.md", "summary": "The kettle.", "body": "- it stands right, says everybody"})
+        self.assertIn("changed by somebody else", run("call", "vault_write", again)[1])
         self.assertIn("it stands right", run("read", "notes/kettle.md")[1])
+        self.assertEqual(run("call", "vault_write", again)[0], 0)
         self.assertIn("notes/kettle.md  —  The kettle.", run("list", "notes")[1])
         self.assertIn("1 notes.", run("check")[1])
         for wrong in (("find",), ("read",), ("nonsense",), ("call", "vault_edit", "no json"), ("read", "notes/kettle.md", "x")):

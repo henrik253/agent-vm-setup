@@ -14,7 +14,8 @@ A long note nobody reads whole is no work, nor is a note's age. Left out are not
 changed today (somebody may be writing them). What was on the list rests for a week, so that a thing the agent has judged
 does not start it again the next night.
 
-Commits that GitHub does not have yet are pushed here, without an agent; if that fails, the list says so.
+Commits that GitHub does not have yet are pushed here, without an agent; if that fails, the list says so. What was said in the
+chats goes into this machine's own record (agent-vault said --keep), because Claude Code deletes its session files.
 Exit code: 0 = there is work, 3 = none, 1 = this VM has no vault.
 """
 from __future__ import annotations
@@ -107,6 +108,10 @@ def main(args: list[str]) -> int:
     totals = cost.summary(calls, ratio, measured, cost.size({name: vault.root for name, vault in vaults.items()}), days)
     if not look:
         cost.keep_days(totals, Path.home() / ".local/state/vault-cost/days.json", today.isoformat())
+        try:
+            load("vault_said").keep()
+        except (OSError, ValueError) as error:            # the care does not wait for it
+            print(f"What was said could not be kept: {error}", file=sys.stderr)
     try:
         listed = json.loads(STATE.read_text())
     except (OSError, ValueError):

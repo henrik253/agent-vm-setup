@@ -38,6 +38,7 @@ Only the standard library is used, so it runs on the VM's system Python as it is
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
@@ -186,6 +187,10 @@ class VaultError(Exception):
 
 # ---------------------------------------------------------------------- notes
 
+def mark(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
 def one_line(text) -> str:
     return " ".join(str(text or "").split())
 
@@ -250,7 +255,7 @@ class Vault:
         self.today, self.now, self.git = today, now, git
         self.shared_root = shared or SHARED
         self._other: Vault | None = None
-        self._seen: dict[str, str] = {}        # note -> the text this session has read in full or written
+        self._seen: dict[str, str] = {}        # note -> mark() of the text this session has read in full or written
 
     def shared(self) -> "Vault":
         """The same tools on the shared vault of all VMs."""
@@ -384,10 +389,10 @@ class Vault:
             if not part:
                 raise VaultError(f"{self._rel(path)} has only {len(rows)} lines.")
             if len(part) == len(rows):
-                self._seen[self._rel(path)] = text
+                self._seen[self._rel(path)] = mark(text)
             return f"{self._rel(path)}, lines {first} to {first + len(part) - 1} of {len(rows)}:\n" + "\n".join(part)
         if len(text) <= MAX_READ:
-            self._seen[self._rel(path)] = text
+            self._seen[self._rel(path)] = mark(text)
         text = "\n".join(rows)
         hint = (f"\n[This note is over {LONG_BYTES // 1024} KB: next time read only the lines a search names "
                 "(start, lines).]") if len(text.encode()) > LONG_BYTES else ""
@@ -422,7 +427,7 @@ class Vault:
             if read is None:
                 raise VaultError(f"{self._rel(path)} exists already. Read it in full first (vault_read), then write it with "
                                  "everything in it that is still true; for a small change use vault_edit.")
-            if read != now:
+            if read != mark(now):
                 raise VaultError(f"{self._rel(path)} was changed by somebody else since you read it. Read it again, then write.")
         dropped = bool(kept) and bool(_SECRETS.search(kept))
         ask = ask or ("" if dropped else kept)
@@ -433,7 +438,7 @@ class Vault:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("\n".join(header) + "\n---\n\n" + body.strip() + "\n")
         rel = self._rel(path)
-        self._seen[rel] = path.read_text(errors="replace")
+        self._seen[rel] = mark(path.read_text(errors="replace"))
         note = " Its old ask line held something shaped like a secret and was left out." if dropped else ""
         done = f"{'Replaced' if existed else 'Created'} {rel}.{note} " + self._commit(f"{'Update' if existed else 'Add'} {rel}", [rel])
         gone = self._gone(parse(now)[1])
@@ -503,8 +508,8 @@ class Vault:
                 self._set(head, name, value)
         after = "---\n" + "\n".join(head) + "\n---\n" + ("" if fields else "\n") + body.rstrip("\n") + "\n"
         path.write_text(after)
-        if self._seen.get(rel) == before:
-            self._seen[rel] = after
+        if self._seen.get(rel) == mark(before):
+            self._seen[rel] = mark(after)
         size = len(after.encode())
         hint = f" It has {size / 1024:.1f} KB now, over {LONG_BYTES // 1024}: split it by topic." if size > LONG_BYTES else ""
         return f"Changed {rel}.{hint} " + self._commit(f"Edit {rel}", [rel])
@@ -576,11 +581,11 @@ class Vault:
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(text)                       # first there, then away here: a run that breaks off leaves it twice, never lost
         path.write_text(after)
-        known = self._seen.get(rel) == before
-        if known if not exists else self._seen.get(new) == old:
-            self._seen[new] = text
+        known = self._seen.get(rel) == mark(before)
+        if known if not exists else self._seen.get(new) == mark(old):
+            self._seen[new] = mark(text)
         if known:
-            self._seen[rel] = after
+            self._seen[rel] = mark(after)
         pointed = [self._rel(note) for note in self.notes(include_archive=False) for name in (rel[:-3], path.stem)
                    if f"[[{name}#" in note.read_text(errors="replace")] if headings else []
         hint = f" These notes link to a heading of {rel}, look whether it moved: {', '.join(sorted(set(pointed)))}." if pointed else ""
@@ -654,10 +659,10 @@ class Vault:
         for i in range(1, end):
             if rows[i].startswith("updated:"):
                 rows[i] = f"updated: {self.today().isoformat()}"
-        before = self._seen.get("index.md") == path.read_text(errors="replace")
+        before = self._seen.get("index.md") == mark(path.read_text(errors="replace"))
         path.write_text("\n".join(rows))
         if before:
-            self._seen["index.md"] = "\n".join(rows)
+            self._seen["index.md"] = mark("\n".join(rows))
         return f"Listed {name} in index.md. " + self._commit(f"Index: list {name}", ["index.md"])
 
     def _link_name(self, note, check: bool = True) -> str:
@@ -1096,8 +1101,9 @@ SHELL = """agent-vault: the memory of the agents in this VM (~/vault) and of all
 A note of the shared vault is written shared:folder/name.md. Without arguments the program speaks MCP on stdin and stdout."""
 
 
-def shell(args: list[str], vault: Vault | None = None) -> int:
-    """One command. 0: done, 1: refused or wrong, 3: nothing found."""
+def shell(args: list[str], vault: Vault | None = None, state: Path = Path.home() / ".local/state/agent-vault/read.json") -> int:
+    """One command. 0: done, 1: refused or wrong, 3: nothing found. Each is a process of its own, so what was read is
+    remembered in a file: a note is replaced here too only as it was read."""
     vault, command, rest = vault or Vault(), args[0], args[1:]
     if command in ("help", "--help", "-h"):
         print(SHELL)
@@ -1117,7 +1123,19 @@ def shell(args: list[str], vault: Vault | None = None) -> int:
     except (KeyError, IndexError, ValueError):
         print(SHELL, file=sys.stderr)
         return 1
+    both = (vault, vault.shared())
+    try:
+        marks = json.loads(state.read_text())
+        for one in both:
+            one._seen.update(marks.get(str(one.root), {}))
+    except (OSError, ValueError, AttributeError):
+        pass
     text, failed = call_tool(vault, name, arguments if isinstance(arguments, dict) else {})
+    try:
+        state.parent.mkdir(parents=True, exist_ok=True)
+        state.write_text(json.dumps({str(one.root): one._seen for one in both}))
+    except OSError:
+        pass
     print(text.removeprefix(FROM_OUTSIDE + "\n\n"), file=sys.stderr if failed else sys.stdout)
     return 1 if failed else 3 if text.startswith("Nothing found") else 0
 
