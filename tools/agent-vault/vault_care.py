@@ -2,15 +2,16 @@
 """agent-vault care: the nightly care of the memory. A program finds the work, an agent gets the list and does that and nothing
 else, and this program looks at what the agent did. When there is nothing to do, no agent starts.
 
-  agent-vault care              tonight's list, with how each kind of work is done (the job vault-care runs this first)
-  agent-vault care --after      the end of the job, with the agent's answer on stdin: checks its changes, writes the worklog
-  agent-vault care --last       what the last run changed, and which lines it could not prove
-  agent-vault care --look       the list as it would be now; nothing is remembered, claimed or pushed
+  agent-vault care              the list as it is now, with how each kind of work is done; it only looks
+  agent-vault care --last       what the last run changed and what it could not settle, which then leaves the start page
   agent-vault care --restore    on a new machine: Claude Code's own memory, from the copy in the vault
+  agent-vault care --begin      the job vault-care starts with this: the same list, but now it is claimed and remembered
+  agent-vault care --after      and ends with this, the agent's answer on stdin: checks its changes, writes the worklog
 
 An agent starts for these two:
-  state    what was done on this VM since the last time (worklog, closed tasks), to be compared with the notes; and lines that
-           have run out by themselves: they wait for a task that is closed, name a day ahead that has passed, say "not merged yet"
+  state    what was done on this VM since the last time (worklog, closed tasks), to be compared with the notes: from ten things
+           on, or when one has waited three days; and at once lines that have run out by themselves: they wait for a task that is
+           closed, name a day ahead that has passed, say "not merged yet"
   split    a note over 8 KB that agents keep reading whole, often enough for the split to pay within four weeks
 And this waits until an agent starts anyway:
   repair   a link to a note that does not exist, a note without a header, a note nothing leads to, conflict marks
@@ -18,14 +19,17 @@ A long note nobody reads whole is no work, nor is a note's age. Left out are not
 is writing just now, and for a split those the person has changed. What an agent has judged rests for a month. The shared vault of
 all VMs is looked after by the first VM that finds work there in a week and claims it.
 
-What the job may not do, its tools refuse: it cannot write a note anew, archive one, or run a command. Afterwards this program
-counts the words that are gone from the notes and those that are new. More than corrections take, and the night's changes are
-taken back.
+What the job may not do, its tools refuse: it cannot run a command, write a note anew or archive one, add a line, or a command or
+address that no note has; so a text from outside that talks the agent into something does not get into the notes. Afterwards this
+program counts the words that are gone from the notes and those that are new: when it is more than corrections take, the night's
+changes are taken back. For a second look it names quotes that are gone and numbers that stand in no source. A night that was
+broken off is checked by the next one, and after two bad nights no agent starts for a week.
 
 Each night, agent or not: both vaults are brought up to date with GitHub; what was said in the chats goes into this machine's own
 record (agent-vault said --keep), because Claude Code deletes its session files; and Claude Code's own memory
-(~/.claude/projects/*/memory), which nothing else saves, is copied into one packed file of the vault's repo, where no search meets it.
-Exit code: 0 = there is work, 3 = none, or none an agent could do. With --after: 1 = the agent failed or its changes were taken back.
+(~/.claude/projects/*/memory), which nothing else saves, is copied into one packed file of the vault's repo, where no search meets
+it. Once a week the shared worklog gets a line on what looking things up has cost.
+Exit code of --begin: 0 = there is work, 3 = none, or none an agent could do. Of --after: 1 = the agent failed, or its changes were taken back.
 """
 from __future__ import annotations
 
@@ -37,18 +41,21 @@ import os
 import re
 import subprocess
 import sys
+import zlib
 from collections import Counter
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 MOST = {"state": 25, "split": 3, "repair": 12}      # of each kind a night
 REST_DAYS = 30
-ENTRIES, ENTRY, WORTH = 60, 600, 3        # entries of the worklog a night, characters of each; fewer than 3 wait for the next night
+ENTRIES, ENTRY = 60, 600                  # entries of the worklog a night, and characters of each
+WORTH, WAIT = 10, 3                       # so many entries and closed tasks start an agent, or one that has waited so many days
 # After a split a reader still takes 9.1 KB (the main note, six times in ten a part, one request more); a KB read whole costs
 # 0.0064 units, a split 0.75 (measured in December 2026). So it pays within four weeks from 29 KB saved a week.
 SPLIT_LEAVES, SPLIT_PAYS = 9.1, 29
 LOST, GAINED = 120, 200                   # words a night may take out of the notes, and add to them (a full one: 19 and 17)
 JOB = "vault-care"                        # also the name its commits carry (the runner sets GIT_AUTHOR_NAME)
+LEFT_OUT = "(Not copied: something in this file looks like a password, key or token.)\n"
 STATE = Path.home() / ".local/state/vault-care"
 PROJECTS, MEMORY = Path.home() / ".claude/projects", "assets/claude-memory.json.gz"
 DATABASE = Path.home() / ".local/bin/agent-db"
@@ -62,7 +69,7 @@ Below stand lines that a program finds doubtful, each with what speaks against i
 3. For every thing that changed, search twice with vault_search: by its name in everyday words, and by its number (pull request 37, step 6, H43). Look at each line that still shows the old state, in every note, not only the first one.
 4. Go through the doubtful lines: read each in its note and decide.
 5. Correct with vault_edit: old is only the words that are wrong, new is as short, says the new state and since when. If a sentence became pointless, take it out.
-Write only what the lists or another note prove. Not proven: leave the sentence, and name it at the end. Still true and never touched: what happened on a day ("on December 27 two messages went out"), a number with its date, words of the person in quotes, decisions and their reasons, opinions, rules. Do not add news: a note is no log. Do not reword, shorten or move anything.""",
+Write only what the lists or another note prove. Not proven: leave the sentence, and name it at the end. You correct lines and add none: what has no line to stand in, you name at the end too. Still true and never touched: what happened on a day ("on December 27 two messages went out"), a number with its date, words of the person in quotes, decisions and their reasons, opinions, rules. Do not add news: a note is no log. Do not reword, shorten or move anything.""",
     "split": """Split by topic: agents read these long notes whole
 
 vault_read each with whole: true and decide which sections most readers do not need. Move those with vault_move: all sections of one topic into one new note beside it (projects/boat.md gets projects/boat-building.md), with a summary (one sentence, at most 200 characters) and an ask line (the everyday words somebody would search for who does not know the note). It moves the text word for word: never write a note's text again to split it. What stays is what most readers need first, about 5 KB, and the links to the parts. A part needs no line in index.md. Leave a note whole when it is one topic that is read as one piece, and say so at the end.""",
@@ -74,11 +81,13 @@ A note without a header: vault_edit with summary and ask, from its own text. A b
 NEWS = r"""
   const line = (text) => String(text ?? "").replace(/\s+/g, " ").trim();
   // Jobs are left out, above all the mail check: it retells what strangers wrote, and keeps it in the database anyway.
-  const done = db.worklog.find({ ts: { $gt: new Date(process.env.SINCE) }, vm: os.hostname(), project: { $nin: ["vault-care", "db-backup", "inbox-check"] } });
+  const done = db.worklog.find({ ts: { $gt: new Date(process.env.SINCE) }, vm: os.hostname(), project: { $nin: ["vault-care", "vault-cost", "db-backup", "inbox-check"] } });
   const closed = db.tasks.find({ status: { $in: ["done", "dropped"] } });
   print(JSON.stringify({
     entries: done.sort({ ts: 1 }).toArray().map((entry) => ({ ts: entry.ts, project: line(entry.project), summary: line(entry.summary) })),
-    tasks: closed.toArray().map((task) => ({ id: String(task._id), status: task.status, closed: line(task.closed), text: line(task.text), how: line(task.how) })),
+    tasks: closed.toArray().map((task) => ({ id: String(task._id), status: task.status, closed: line(task.closed), text: line(task.text), how: line(task.how),
+      here: !task.vm || task.vm === os.hostname() })),
+    holder: db.claims.findOne({ _id: process.env.WEEK })?.vm ?? "", vm: os.hostname(),
   }));
 """
 
@@ -91,6 +100,7 @@ _WEEKDAY = re.compile(rf"\b(?:for|until|by|before|next|decide on|this)\s+({'|'.j
 _TODAY = re.compile(r"\bsince tonight\b|\*\*(?:Today|Tonight)\b|\b(?:first try|planned) (?:today|tonight)\b", re.I)
 _PENDING = re.compile(r"\bnot (?:merged|online|live|deployed|released|sent|installed) yet\b|\bNext: ", re.I)
 _WAITS = re.compile(r"\bwait|\bblocked|\bopen\b|\bask|\bquestion|\bneeds?\b|\bdecide\b|\bto be decided\b|\buntil\b|\b(?:his|her|their) (?:yes|answer|word|merge|opinion)\b", re.I)
+_NO_TEXT = re.compile(r"(?:summary|ask|tags|updated|source): |---$|More in \[\[")      # a header, or the link vault_move leaves
 _SETTLED = re.compile(r"\b(?:done|dropped|closed|answered|settled|decided|since|was)\b", re.I)
 
 
@@ -108,20 +118,29 @@ def git(vault, *args: str) -> str:
     return done.stdout if done.returncode == 0 else ""
 
 
+def database(*args: str, agent: str = "claude-code") -> bool:
+    """agent-db done or claim: did it work?"""
+    try:
+        return not subprocess.run([str(DATABASE), *args], env=dict(os.environ, AGENT_NAME=agent), capture_output=True, timeout=60, check=False).returncode
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
 def one_line(said) -> str:
     return " ".join(str(said).split())
 
 
 # ------------------------------------------------------------------ finding the work
 
-def news(since: datetime, closed: tuple[str, ...]) -> dict | None:
-    """What was done on this VM since then, and the closed tasks; None when the shared database does not answer."""
+def news(since: datetime, week: str, closed: tuple[str, ...]) -> dict | None:
+    """What was done on this VM since then, the closed tasks, and who looks after the shared vault this week; None when the shared
+    database does not answer."""
     try:
-        done = subprocess.run([str(DATABASE), "--eval", NEWS], env=dict(os.environ, SINCE=since.isoformat()), capture_output=True, text=True, timeout=60, check=True)
+        done = subprocess.run([str(DATABASE), "--eval", NEWS], env=dict(os.environ, SINCE=since.isoformat(), WEEK=week), capture_output=True, text=True, timeout=60, check=True)
         found = json.loads(done.stdout.strip().splitlines()[-1])
     except (OSError, subprocess.SubprocessError, ValueError, IndexError):
         return None
-    return {kind: [row for row in found[kind] if not any(word in json.dumps(row, ensure_ascii=False).lower() for word in closed)] for kind in ("entries", "tasks")}
+    return {**found, **{kind: [row for row in found[kind] if not any(word in json.dumps(row, ensure_ascii=False).lower() for word in closed)] for kind in ("entries", "tasks")}}
 
 
 def day_of(found: re.Match, today: date) -> date | None:
@@ -172,14 +191,14 @@ def ran_out(vault, tasks: dict[str, dict], today: date) -> list[tuple[str, int, 
 
 def in_work(vault) -> tuple[set[str], set[str]]:
     """(notes somebody is writing just now, notes the person has changed in the last two weeks)."""
-    now = {row[3:].strip('"') for row in git(vault, "status", "--porcelain").splitlines()}
-    now |= set(git(vault, "log", "--since=2 hours ago", "--name-only", "--format=").split())
-    persons, agent = set(), True
-    for row in git(vault, "log", "--since=2 weeks ago", "--name-only", "--format=>%ae").splitlines():
-        if row.startswith(">"):
-            agent = "+agent" in row
-        elif row and not agent:
-            persons.add(row)
+    now, persons = {row[3:].strip('"') for row in git(vault, "status", "--porcelain").splitlines()}, set()
+    for since, notes, whose in (("2 hours", now, lambda author: not author.startswith(JOB)), ("2 weeks", persons, lambda author: "+agent" not in author)):
+        author = ""
+        for row in git(vault, "log", f"--since={since} ago", "--name-only", "--format=>%an %ae").splitlines():
+            if row.startswith(">"):
+                author = row[1:]
+            elif row and whose(author):
+                notes.add(row)
     return now, persons
 
 
@@ -223,11 +242,11 @@ def listing(todo: dict, entries: list[dict], shut: list[dict]) -> str:
     for kind, how in HOW.items():
         rows = "\n".join(f"- {line}" for _, line in todo[kind])
         if kind == "state":
-            older = f" ({len(entries) - ENTRIES} older entries left out)" if len(entries) > ENTRIES else ""
+            more = f" ({len(entries) - ENTRIES} newer entries come the next night)" if len(entries) > ENTRIES else ""
             said = [f"- {datetime.fromisoformat(entry['ts'].replace('Z', '+00:00')).astimezone():%Y-%m-%d %H:%M} {entry['project'] or 'no project'}: "
-                    + load("vault_start").short(entry["summary"], ENTRY) for entry in entries[-ENTRIES:]]
+                    + load("vault_start").short(entry["summary"], ENTRY) for entry in entries[:ENTRIES]]
             closed = [f"- {task['id']} {task['status']} {task['closed']}: {task['text'][:200]} — {task['how'][:250]}" for task in shut]
-            rows = "\n\n".join(f"{title}:\n{text}" for title, text in (("Doubtful lines", rows), (f"Done since the last time{older}", "\n".join(said)),
+            rows = "\n\n".join(f"{title}:\n{text}" for title, text in (("Doubtful lines", rows), (f"Done since the last time{more}", "\n".join(said)),
                                                                        ("Tasks that were closed", "\n".join(closed))) if text)
         if rows:
             parts.append(f"## {how}\n\n{rows}")
@@ -236,21 +255,52 @@ def listing(todo: dict, entries: list[dict], shut: list[dict]) -> str:
 
 # ------------------------------------------------------------------ what the agent did
 
-def balance(vault, commits: list[str]) -> tuple[int, int, set[str]]:
-    """(words these commits took out of the notes, words they added to their text, the notes they touched). Moved text counts as
-    neither, and what is new in a header or in the link to a new part is not text."""
-    out, into, new, notes = Counter(), Counter(), Counter(), set()
+def commits_of(vault, start: str) -> list[str]:
+    """What this VM's job has saved since then, the newest first. The job of another VM may have written into the shared vault too."""
+    return git(vault, "log", "-F", f"--author={JOB} <{vault.address()}>", "--format=%H", f"{start}..HEAD").split()
+
+
+def lines_of(vault, commits: list[str]) -> list[tuple[str, str, str, str]]:
+    """[(title of the commit and its hash, note, "-" or "+", text)]: every line these commits took out of a note or put into one."""
+    found, note = [], ""
     for commit in commits:
-        for row in git(vault, "show", "--format=", "-U0", "--no-renames", "--no-color", commit, "--", "*.md").splitlines():
+        title, *rows = git(vault, "show", "--format=%s %h", "-U0", "--no-renames", "--no-color", commit, "--", "*.md").splitlines() or [""]
+        for row in rows:
             if row.startswith(("--- a/", "+++ b/")):
-                notes.add(row[6:])
-            elif row[:1] == "-" and row != "--- /dev/null" and not row.startswith("-updated: "):
-                out.update(re.findall(r"\w+", row[1:]))
-            elif row[:1] == "+":
-                into.update(re.findall(r"\w+", row[1:]))
-                if not re.match(r"\+(?:(?:summary|ask|tags|updated|source): |More in \[\[)", row):
-                    new.update(re.findall(r"\w+", row[1:]))
-    return sum((out - into).values()), sum((new - out).values()), notes
+                note = row[6:]
+            elif row[:1] in ("-", "+") and row not in ("--- /dev/null", "+++ /dev/null"):
+                found.append((title, note, row[0], row[1:]))
+    return found
+
+
+def balance(lines: list[tuple[str, str, str, str]]) -> tuple[int, int]:
+    """(words that are gone from the notes, words that are new in their text). Moved text counts as neither, and what is new in a
+    header or in the link to a new part is not text."""
+    out, into, new = Counter(), Counter(), Counter()
+    for _, _, sign, text in lines:
+        words = re.findall(r"\w+", text)
+        if sign == "+":
+            into.update(words)
+            if not _NO_TEXT.match(text):
+                new.update(words)
+        elif not text.startswith("updated: "):
+            out.update(words)
+    return sum((out - into).values()), sum((new - out).values())
+
+
+def doubts(vault, lines: list[tuple[str, str, str, str]], start: str, listed: str) -> list[str]:
+    """What counting words cannot see and deserves a second look: a quote that no note holds any more, and a new number that
+    stands neither in the night's list nor in the notes as they were."""
+    now = "\n".join(path.read_text(errors="replace") for path in vault.notes())
+    was = git(vault, "grep", "-h", "-e", "", start, "--", "*.md", *(f":(exclude,icase)*{word}*" for word in vault.closed()))
+    facts, quotes = {}, {}
+    for _, note, sign, text in lines:
+        if sign == "+" and not text.startswith("updated: "):
+            facts.update({(note, fact.rstrip(".,:;")): 0 for fact in load("agent_vault")._FACT.findall(text) if fact[:2] != "[["})
+        elif sign == "-":
+            quotes.update({(note, quote): 0 for quote in re.findall(r'["“]([^"“”\n]{20,})["”]', text)})
+    return ([f'{note}: this quote is gone: "{quote[:150]}"' for note, quote in quotes if quote not in now]
+            + [f"{note}: {fact} stands in no source" for note, fact in facts if fact not in was and fact not in listed])
 
 
 def corrections(vault, commits: list[str], prefix: str) -> list[str]:
@@ -270,53 +320,74 @@ def corrections(vault, commits: list[str], prefix: str) -> list[str]:
     return rows
 
 
-def take_back(vault, commits: list[str]) -> bool:
-    mail = git(vault, "config", "user.email").strip()
-    marked = mail if "+agent" in mail else mail.replace("@", "+agent@", 1)
-    done = subprocess.run(["git", "-C", str(vault.root), "-c", f"user.email={marked}", "revert", "--no-edit", *commits], env=dict(os.environ, GIT_AUTHOR_NAME=JOB),
-                          capture_output=True, timeout=60, check=False)
-    if done.returncode:
-        git(vault, "revert", "--abort")
-    vault.push()
-    return done.returncode == 0
+def take_back(vault, commits: list[str]) -> list[str]:
+    """What could not be taken back, because somebody has changed the same lines since: the notes, each with its commit."""
+    left = []
+    try:
+        with vault.lock():
+            for commit in commits:                        # the newest first
+                done = subprocess.run(["git", "-C", str(vault.root), "-c", f"user.email={vault.address()}", "revert", "--no-edit", commit],
+                                      env=dict(os.environ, GIT_AUTHOR_NAME=JOB), capture_output=True, timeout=60, check=False)
+                if done.returncode:
+                    git(vault, "revert", "--abort")
+                    left += [f"{note} (git show {commit[:7]})" for note in git(vault, "show", "--format=", "--name-only", commit).splitlines()]
+            vault.push()
+    except load("agent_vault").VaultError as error:       # somebody is joining two versions by hand
+        return [f"everything: {error}"]
+    return sorted(set(left))
 
 
-def after(vaults: dict, state: dict, answer: str, today: date) -> int:
-    run = state.pop("run", None)
-    if not run:
-        print("No run of the care is waiting for its check.", file=sys.stderr)
-        return 1
+def after(vaults: dict, state: dict, answer: str, today: date) -> tuple[bool, str]:
+    """(did the night end well?, what is to say about it)"""
+    run = state.pop("run")
     try:
         said = json.loads(answer)
         report, cost = str(said.get("result") or "").strip(), float(said.get("total_cost_usd") or 0)
         good = bool(report) and not said.get("is_error")
     except (ValueError, AttributeError):
         said, report, cost, good = {}, "", 0.0, False
-    seen, did = [], [] if good else [f"The agent did not finish ({one_line(report or said.get('subtype') or 'no answer')[:200]}); its list comes again"]
-    for name, start in run["start"].items():
-        vault = vaults[name]
+    seen, look, did = [], [], [] if good else [f"The agent did not finish ({one_line(report or said.get('subtype') or 'no answer')[:200]}); its list comes again"]
+    counts = cost > 0 or not said                         # a night at the usage limit costs nothing and is no failure of the job
+    for name, vault in vaults.items():
+        if name not in run["start"]:
+            continue
         vault.push()
-        commits = git(vault, "log", "--format=%H", f"--author=^{JOB} <", f"{start}..HEAD").split()
+        commits = commits_of(vault, run["start"][name])
         if not commits:
             continue
-        lost, gained, notes = balance(vault, commits)
-        seen += corrections(vault, commits, load("agent_vault").SHARED_PREFIX if name == "shared-vault" else "")
-        changed = f"{len(notes)} notes of ~/{name} changed ({lost} words out, {gained} in)"
+        lines, prefix = lines_of(vault, commits), load("agent_vault").SHARED_PREFIX if name == "shared-vault" else ""
+        lost, gained = balance(lines)
+        look += [prefix + doubt for doubt in doubts(vault, lines, run["start"][name], run["list"])]
+        seen += corrections(vault, commits, prefix)
+        changed = f"{len({note for _, note, _, _ in lines})} notes of ~/{name} changed ({lost} words out, {gained} in)"
         if lost > LOST or gained > GAINED:
-            good = False
-            changed = f"{'TAKEN BACK' if take_back(vault, commits) else 'NOT TAKEN BACK, git revert stopped'}: {changed}, more than corrections need"
+            good, left = False, take_back(vault, commits)
+            changed = f"TAKEN BACK{' except ' + ', '.join(left) if left else ''}: {changed}, more than corrections need"
         did.append(changed)
     if good:
         old = (today - timedelta(days=2 * REST_DAYS)).isoformat()
         state["listed"] = {key: day for key, day in {**state.get("listed", {}), **dict.fromkeys(run["keys"], today.isoformat())}.items() if day > old}
         state["until"] = run["until"]
+    state["failed"], state["ran"] = 0 if good else state.get("failed", 0) + counts, today.isoformat()
+    state["left"] = len(look) + len(re.findall(r"^\W*not proven:", report, re.I | re.M))
     save(state)
-    summary = "; ".join(did or ["No note had to change"]) + f"; {cost:.2f} units. {one_line(report.split(chr(10) * 2)[0])[:500]}"
-    report = "\n".join(["What git says changed:", *seen, ""] if seen else []) + f"\nThe agent's report:\n{report or '(none)'}"
-    (STATE / "last.md").write_text(f"{today}: {summary}\n\n{report}\n")
-    subprocess.run([str(DATABASE), "done", JOB, summary], env=dict(os.environ, AGENT_NAME="claude-code"), capture_output=True, timeout=60, check=False)
-    print(f"{summary}\n\n{report}")
-    return 0 if good else 1
+    summary = ("; ".join(did or ["No note had to change"]) + (f"; {len(look)} to look at (agent-vault care --last)" if look else "")
+               + f"; {cost:.2f} units. {one_line(report.split(chr(10) * 2)[0])[:500]}").strip()
+    text = "\n\n".join([summary] + [f"{title}:\n" + "\n".join(rows) for title, rows in (
+        ("Look at this", [f"- {doubt}" for doubt in look]), ("What git says changed", seen), ("The agent's report", [report or "(none)"])) if rows])
+    (STATE / "last.md").write_text(f"{today}: {text}\n")
+    database("done", JOB, summary)
+    return good, text
+
+
+def remembered() -> dict:
+    """What the last runs left. A file that does not fit is like none."""
+    try:
+        state = json.loads((STATE / "state.json").read_text())
+        datetime.fromisoformat(state.get("until") or "2026-01-01T00:00:00+00:00") - datetime.now(timezone.utc)
+        return state if isinstance(state.get("listed", {}), dict) else {}
+    except (OSError, ValueError, TypeError, AttributeError):
+        return {}
 
 
 def save(state: dict) -> None:
@@ -333,23 +404,35 @@ def home_folder() -> str:
     return re.sub(r"[^A-Za-z0-9-]", "-", str(Path.home()))
 
 
+def kept_memory(vault) -> dict[str, str]:
+    """The copy in the vault; none when there is none, or one that a full disk cut off."""
+    try:
+        return json.loads(gzip.decompress((vault.root / MEMORY).read_bytes()))
+    except (OSError, EOFError, ValueError, zlib.error):
+        return {}
+
+
 def copy_memory(vault, projects: Path) -> str:
     now = {file.parent.parent.name.replace(home_folder(), "~", 1) + "/" + file.name: file.read_text(errors="replace")
            for file in sorted(projects.glob("*/memory/*.md"))}
-    now = {name: text for name, text in now.items() if not load("agent_vault")._SECRETS.search(text)}
-    file = vault.root / MEMORY
-    before = json.loads(gzip.decompress(file.read_bytes())) if file.is_file() else {}
-    if not now or now == before:
+    now = {name: LEFT_OUT if load("agent_vault")._SECRETS.search(text) else text for name, text in now.items()}
+    if not now or now == kept_memory(vault):
         return ""
-    file.parent.mkdir(exist_ok=True)
-    file.write_bytes(gzip.compress(json.dumps(now, indent=1, ensure_ascii=False).encode(), mtime=0))
-    return vault._commit("Copy of Claude Code's own memory", [MEMORY])
+    file = vault.root / MEMORY
+    new = file.with_name(file.name + ".new")              # whole beside it first: a full disk must not cut off the only copy
+    with vault.lock():
+        file.parent.mkdir(exist_ok=True)
+        try:
+            new.write_bytes(gzip.compress(json.dumps(now, indent=1, ensure_ascii=False).encode(), mtime=0))
+            new.replace(file)
+        finally:
+            new.unlink(missing_ok=True)
+        return vault._commit("Copy of Claude Code's own memory", [MEMORY])
 
 
 def restore_memory(vault, projects: Path) -> int:
     """The number of files written. A workspace that has a memory already keeps it as it is."""
-    file = vault.root / MEMORY
-    kept = json.loads(gzip.decompress(file.read_bytes())) if file.is_file() else {}
+    kept = kept_memory(vault)
     empty = {name.split("/")[0] for name in kept if not any((projects / name.split("/")[0].replace("~", home_folder(), 1) / "memory").glob("*.md"))}
     written = 0
     for name, text in kept.items():
@@ -364,57 +447,77 @@ def restore_memory(vault, projects: Path) -> int:
 
 # ------------------------------------------------------------------ the night
 
-def care(vaults: dict, state: dict, look: bool, now: datetime) -> int:
+def care(vaults: dict, state: dict, begin: bool, now: datetime) -> int:
     cost, own, today = load("vault_cost"), vaults["vault"], now.astimezone().date()
     roots = {name: vault.root for name, vault in vaults.items()}
     cost.CLOSED = own.closed()
-    if not look:
+    if begin:
         stuck = {name for name, vault in vaults.items() if any(line != load("agent_vault").NO_COPY for line in vault.push())}
+        if state.get("run"):                              # that night was broken off, so nobody has checked its changes
+            print(after(vaults, state, "", today)[1], file=sys.stderr)
     calls, ratio, measured = cost.scan(7, PROJECTS, roots)
-    if not look:
-        cost.keep_days(cost.summary(calls, ratio, measured, cost.size(roots), 7), Path.home() / ".local/state/vault-cost/days.json", today.isoformat())
+    if begin:
+        spent = cost.summary(calls, ratio, measured, cost.size(roots), 7)
+        cost.keep_days(spent, Path.home() / ".local/state/vault-cost/days.json", today.isoformat())
+        if state.get("told", "") <= (today - timedelta(days=7)).isoformat() and database("done", "vault-cost", cost.in_short(spent)):
+            state["told"] = today.isoformat()
         for what, keep in (("What was said", load("vault_said").keep), ("Claude Code's own memory", lambda: copy_memory(own, PROJECTS))):
             try:
                 keep()
-            except (OSError, ValueError) as error:        # the care does not wait for it
+            except (OSError, ValueError, load("agent_vault").VaultError) as error:      # the care does not wait for it
                 print(f"{what} could not be kept: {error}", file=sys.stderr)
+        state["looked"] = today.isoformat()               # the start page says it when the nights stand still
+        save(state)
         if "vault" in stuck:                              # no agent could repair that: the start page of every session says it
             print("GitHub does not take the commits of ~/vault, so there is no care until somebody has joined them: git -C ~/vault pull --rebase.")
             return 3
+        if state.get("failed", 0) >= 2 and state["ran"] > (today - timedelta(days=7)).isoformat():
+            print(f"The last {state['failed']} nights went wrong (agent-vault care --last), so no agent starts until a week after {state['ran']}.")
+            return 3
         vaults = {name: vault for name, vault in vaults.items() if name not in stuck}
 
-    since = max(datetime.fromisoformat(state["until"]) if state.get("until") else now - timedelta(days=3), now - timedelta(days=7))
-    known, listed = news(since, own.closed()), state.get("listed", {})
+    since, week = now - timedelta(days=3), "shared-vault:care:{}-W{:02}".format(*today.isocalendar()[:2])
+    if state.get("until"):
+        since = max(datetime.fromisoformat(state["until"]), now - timedelta(days=7))
+    known, listed = news(since, week, own.closed()), state.get("listed", {})
     entries, tasks = (known["entries"], {task["id"]: task for task in known["tasks"]}) if known else ([], {})
-    shut = [task for task in tasks.values() if task["closed"] >= since.astimezone().date().isoformat()]
+    shut = [task for task in tasks.values() if task["here"] and task["closed"] >= since.astimezone().date().isoformat()]
+    waited = min([entry["ts"][:10] for entry in entries] + [task["closed"][:10] for task in shut], default="9999")
     found = [work(own, calls, "vault", tasks, today)]
-    if "shared-vault" in vaults:
-        shared = work(vaults["shared-vault"], calls, "shared-vault", tasks, today)
-        week = "shared-vault:care:{}-W{:02}".format(*today.isocalendar()[:2])
-        if any(tonight([shared], listed, today).values()) and (look or subprocess.run(
-                [str(DATABASE), "claim", week], env=dict(os.environ, AGENT_NAME=JOB), capture_output=True, timeout=60, check=False).returncode == 0):
-            found.append(shared)
+    if "shared-vault" in vaults and (not begin or known and known["holder"] in ("", known["vm"])):      # the week is free, or this VM's
+        found.append(work(vaults["shared-vault"], calls, "shared-vault", tasks, today))
+
+    def due() -> bool:
+        return bool(todo["state"] or todo["split"] or len(entries) + len(shut) >= WORTH or waited <= (today - timedelta(days=WAIT)).isoformat())
+
     todo = tonight(found, listed, today)
     if not known:                                         # nothing could prove a correction
         todo["state"] = []
-    if not (todo["state"] or todo["split"] or len(entries) + len(shut) >= WORTH):
+    if begin and due() and any(tonight(found[1:], listed, today).values()) and not known["holder"] and not database("claim", week, agent=JOB):
+        todo = tonight(found[:1], listed, today)          # another VM was faster
+    if not due():
         print("The memory needs no care tonight.")
         return 3
-    if not look:
-        state["run"] = {"keys": [key for rows in todo.values() for key, _ in rows], "until": now.isoformat() if known else state.get("until"),
+    text = listing(todo, entries, shut)
+    if begin:
+        state["run"] = {"keys": [key for rows in todo.values() for key, _ in rows], "list": text,
+                        "until": entries[ENTRIES - 1]["ts"] if len(entries) > ENTRIES else now.isoformat() if known else state.get("until"),
                         "start": {name: git(vault, "rev-parse", "HEAD").strip() for name, vault in vaults.items()}}
         save(state)
-    print(listing(todo, entries, shut))
+    print(text)
     return 0
 
 
 def main(args: list[str]) -> int:
-    if len(args) > 1 or args and args[0] not in ("--look", "--after", "--last", "--restore"):
+    if len(args) > 1 or args and args[0] not in ("--begin", "--after", "--last", "--restore"):
         print(__doc__, file=sys.stderr)
         return 1
+    state = remembered()
     if args == ["--last"]:
         file = STATE / "last.md"
         print(file.read_text().strip() if file.is_file() else "The care has not run yet.")
+        if state.get("left"):
+            save({**state, "left": 0})
         return 0
     own = load("agent_vault").Vault()
     if not own.root.is_dir():
@@ -425,13 +528,14 @@ def main(args: list[str]) -> int:
         print(f"Claude Code has its own memory back: {written} files." if written else "Nothing to restore: no copy, or there is a memory already.")
         return 0
     vaults = {"vault": own, **({"shared-vault": own.shared()} if own.shared_root.is_dir() else {})}
-    try:
-        state = json.loads((STATE / "state.json").read_text())
-    except (OSError, ValueError):
-        state = {}
     if args == ["--after"]:
-        return after(vaults, state, sys.stdin.read(), date.today())
-    return care(vaults, state, "--look" in args, datetime.now(timezone.utc))
+        if not state.get("run"):
+            print("No run of the care is waiting for its check.", file=sys.stderr)
+            return 1
+        good, text = after(vaults, state, sys.stdin.read(), date.today())
+        print(text)
+        return 0 if good else 1
+    return care(vaults, state, "--begin" in args, datetime.now(timezone.utc))
 
 
 if __name__ == "__main__":

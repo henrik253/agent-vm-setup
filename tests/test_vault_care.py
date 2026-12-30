@@ -121,9 +121,9 @@ class WorkTests(Temporary):
         self.assertIn("- a.md has no header", text)
         entries = [{"ts": "2027-01-12T10:00:00Z", "project": "boat", "summary": f"entry {i}"} for i in range(70)]
         text = vault_care.listing(nothing, entries, [{"id": "H7", "status": "done", "closed": "2027-01-10", "text": "Paint?", "how": "yes"}])
-        self.assertIn("(10 older entries left out)", text)
-        self.assertIn("boat: entry 69", text)
-        self.assertNotIn("entry 9\n", text)
+        self.assertIn("(10 newer entries come the next night)", text)
+        self.assertIn("boat: entry 0\n", text)
+        self.assertNotIn("entry 60", text)
         self.assertIn("- H7 done 2027-01-10: Paint? — yes", text)
         self.assertNotIn("Doubtful lines:", text)
         tools = {tool["name"] for tool in agent_vault.TOOLS}
@@ -141,13 +141,16 @@ class WorkTests(Temporary):
         self.assertTrue(vault_care.copy_memory(self.vault, projects))
         self.assertEqual(vault_care.copy_memory(self.vault, projects), "", "nothing new, no commit")
         packed = (self.root / vault_care.MEMORY).read_bytes()
-        self.assertEqual(json.loads(gzip.decompress(packed)), {"~-work/MEMORY.md": "- [Boat](boat.md)\n", "~-work/boat.md": "He sails.\n"})
+        self.assertEqual(json.loads(gzip.decompress(packed)), {"~-work/MEMORY.md": "- [Boat](boat.md)\n", "~-work/boat.md": "He sails.\n", "~-work/key.md": vault_care.LEFT_OUT})
         self.assertNotIn(b"sails", packed, "no search in the folder meets it")
         self.assertEqual(vault_care.restore_memory(self.vault, projects), 0, "there is a memory already")
         new = self.home / "new"
         self.assertEqual(vault_care.copy_memory(self.vault, new), "", "an empty machine does not empty the copy")
-        self.assertEqual(vault_care.restore_memory(self.vault, new), 2)
+        self.assertEqual(vault_care.restore_memory(self.vault, new), 3)
         self.assertEqual((new / f"{home}-work/memory/boat.md").read_text(), "He sails.\n")
+        (self.root / vault_care.MEMORY).write_bytes(packed[:40])
+        self.assertEqual(vault_care.restore_memory(self.vault, self.home / "cut"), 0, "a copy that a full disk cut off is like none")
+        self.assertTrue(vault_care.copy_memory(self.vault, projects), "and the next night makes it again")
         (self.root / vault_care.MEMORY).write_bytes(gzip.compress(json.dumps({"../../x/evil.md": "x", "~-work/../evil.md": "x"}).encode()))
         self.assertEqual(vault_care.restore_memory(self.vault, self.home / "other"), 0)
 
@@ -179,45 +182,61 @@ class NightTests(Temporary):
         super().setUp()
         self.day = (date.today() - timedelta(days=5)).isoformat()
         self.write("index.md", note(body="[[projects/boat]]"))
-        self.write("projects/boat.md", note("The boat.", updated=self.day, body="# Boat\n\nThe mast is not merged yet.\n\n" + "".join(f"Plank {n} is nailed to rib {n}.\n" for n in range(40))))
+        self.write("projects/boat.md", note("The boat.", updated=self.day, body="# Boat\n\nThe mast is not merged yet.\n\n" + "\n".join(f"Plank {n} is nailed to rib {n}." for n in range(40))))
         self.far = self.on_github()
         (self.home / ".local/bin").mkdir(parents=True)
         database = self.home / ".local/bin/agent-db"
-        database.write_text('#!/usr/bin/env bash\nprintf "%s\\n" "$*" >>"$HOME/told.txt"\n[[ $1 != --eval ]] || cat "$HOME/news.json"\n')
+        database.write_text('#!/usr/bin/env bash\nprintf "%s\\n" "$*" >>"$HOME/told.txt"\n[[ $1 != --eval ]] || cat "$HOME/news.json"\n[[ $1 != claim || ! -e "$HOME/taken" ]]\n')
         database.chmod(0o755)
-        self.news(entries=0)
+        self.news()
         self.env = {**os.environ, "HOME": str(self.home), "AGENT_VAULT": str(self.root), "AGENT_SHARED_VAULT": str(self.home / "none")}
         for name in ("GIT_AUTHOR_NAME", "AGENT_NAME"):
             self.env.pop(name, None)
-        # the note was not written a moment ago
-        past = {**self.env, "GIT_COMMITTER_DATE": f"{self.day}T12:00"}
-        subprocess.run(["git", "-C", str(self.root), "commit", "-q", "--amend", "--no-edit", f"--date={self.day}T12:00"], env=past, check=True)
-        git(self.root, "push", "-qf", "origin", "main")
+        self.in_the_past(self.root)
 
-    def news(self, entries, tasks=()):
-        stamp = datetime.now(timezone.utc).isoformat()
-        rows = [{"ts": stamp, "project": "boat", "summary": f"Merged mast {n}"} for n in range(entries)]
-        (self.home / "news.json").write_text(json.dumps({"entries": rows, "tasks": list(tasks)}) + "\n")
+    def in_the_past(self, root):
+        """The notes were not written a moment ago: somebody could still be at it."""
+        subprocess.run(["git", "-C", str(root), "commit", "-qa", "--amend", "--no-edit", f"--date={self.day}T12:00"], env={**self.env, "GIT_COMMITTER_DATE": f"{self.day}T12:00"}, check=True)
+        git(root, "push", "-qf", "origin", "main")
+
+    def news(self, *days, tasks=(), holder=""):
+        """What the database will answer: an entry of so many days ago each, the closed tasks, and the VM that has this week."""
+        rows = [{"ts": (datetime.now(timezone.utc) - timedelta(days=ago)).isoformat(), "project": "boat", "summary": f"Merged mast {n}"} for n, ago in enumerate(days)]
+        (self.home / "news.json").write_text(json.dumps({"entries": rows, "tasks": list(tasks), "holder": holder, "vm": "vm1"}) + "\n")
 
     def care(self, *args, answer="", code=0):
         done = subprocess.run(["python3", "-I", str(ROOT / "tools/agent-vault/vault_care.py"), *args], env=self.env, input=answer, capture_output=True, text=True, check=False)
         self.assertEqual(done.returncode, code, done.stdout + done.stderr)
         return done.stdout
 
-    def agent(self, tool, name="vault-care", **arguments):
+    def night(self, code=0):
+        return self.care("--begin", code=code)
+
+    def agent(self, tool, name="vault-care", refused="", **arguments):
         done = subprocess.run(["python3", "-I", str(ROOT / "tools/agent-vault/agent_vault.py"), "call", tool, json.dumps(arguments)],
                               env={**self.env, "GIT_AUTHOR_NAME": name}, capture_output=True, text=True, check=False)
-        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(done.returncode, 1 if refused else 0, done.stderr)
+        self.assertIn(refused, done.stderr)
+
+    def planks(self):
+        text = (self.root / "projects/boat.md").read_text()
+        return text[text.index("Plank 0"):text.index("rib 39.") + 7]
 
     @staticmethod
     def answer(text="Corrected the mast in projects/boat.md.\n\nMore.", **more):
         return json.dumps({"type": "result", "is_error": False, "result": text, "total_cost_usd": .412, **more})
 
-    def state(self):
-        return json.loads((self.home / ".local/state/vault-care/state.json").read_text())
+    def state(self, **change):
+        file = self.home / ".local/state/vault-care/state.json"
+        state = {**json.loads(file.read_text()), **change}
+        file.write_text(json.dumps(state))
+        return state
+
+    def told(self):
+        return (self.home / "told.txt").read_text()
 
     def test_a_good_night(self):
-        listed = self.care()
+        listed = self.night()
         self.assertIn('projects/boat.md:9: "The mast is not merged yet."', listed)
         self.assertNotIn("Split by topic", listed)
         self.agent("vault_edit", path="projects/boat.md", old="is not merged yet", new="is merged since January 9")
@@ -225,32 +244,95 @@ class NightTests(Temporary):
         self.agent("vault_edit", path="projects/boat.md", add_ask="ribs")
         said = self.care("--after", answer=self.answer())
         self.assertIn("1 notes of ~/vault changed (2 words out, 3 in); 0.41 units. Corrected the mast in projects/boat.md.", said)
-        self.assertIn(f"done vault-care {said.splitlines()[0]}", (self.home / "told.txt").read_text())
+        self.assertIn(f"done vault-care {said.splitlines()[0]}", self.told())
         last = self.care("--last")
         self.assertIn("- projects/boat.md: The mast is[-not-] merged [-yet.-]{+since January 9.+}\n", last)
         self.assertIn("{+ask: mast, planks+}", last)
         self.assertIn("The agent's report:\nCorrected the mast in projects/boat.md.\n\nMore.", last)
         self.assertNotIn("run", self.state())
         self.assertEqual(git(self.root, "log", "-1", "--format=%an %ae").strip(), "vault-care vm+agent@example.com")
-        self.assertIn("no care tonight", self.care(code=3))
+        self.assertIn("no care tonight", self.night(code=3))
         self.care("--after", answer=self.answer(), code=1)                     # no list is waiting
 
-    def test_entries_are_worth_a_look_from_three_on_and_wait_until_then(self):
-        self.care(), self.care("--after", answer=self.answer())                 # the doubtful line is judged
-        self.news(entries=2)
-        until = self.state()["until"]
-        self.care(code=3)
-        self.assertEqual(self.state()["until"], until)
-        self.news(entries=2, tasks=[{"id": "H7", "status": "done", "closed": date.today().isoformat(), "text": "Paint?", "how": "yes"}])
-        self.assertIn("Tasks that were closed", self.care())
+    def test_ten_things_start_an_agent_or_one_that_has_waited_three_days(self):
+        self.night(), self.care("--after", answer=self.answer())                # the doubtful line is judged
+        until, day = self.state()["until"], date.today().isoformat()
+        for few in ([0] * 9, [2], []):
+            self.news(*few)
+            self.night(code=3)
+        self.assertEqual(self.state()["until"], until, "they are still to come")
+        task = {"id": "H7", "status": "done", "closed": day, "text": "Paint?", "how": "yes", "here": True}
+        self.news(tasks=[{**task, "here": False}, {**task, "closed": "2026-01-01"}] * 9)
+        self.night(code=3)                                                      # another VM's, or closed long ago
+        self.news(*[0] * 9, tasks=[task])
+        self.assertIn("Tasks that were closed:\n- H7 done", self.night())
         self.care("--after", answer=self.answer())
         self.assertGreater(self.state()["until"], until)
+        self.news(3)
+        self.assertIn("boat: Merged mast 0", self.night())
+
+    def test_more_than_a_night_can_read_goes_on_the_next_night(self):
+        self.news(*[2] * 60, *[1] * 5)
+        self.assertIn("(5 newer entries come the next night)", self.night())
+        self.care("--after", answer=self.answer())
+        self.assertEqual(self.state()["until"], json.loads((self.home / "news.json").read_text())["entries"][59]["ts"])
+
+    def test_a_night_that_was_broken_off_is_checked_by_the_next(self):
+        self.night()
+        self.agent("vault_edit", path="projects/boat.md", old=self.planks(), new="Planks.")
+        self.assertIn("The mast is not merged yet", self.night(), "nobody has judged it")
+        self.assertIn("Plank 39", (self.root / "projects/boat.md").read_text())
+        self.assertIn("The agent did not finish (no answer); its list comes again; TAKEN BACK: 1 notes", self.told())
+
+    def test_what_the_night_could_not_settle_waits_for_somebody_who_knows_more(self):
+        self.write("projects/boat.md", (self.root / "projects/boat.md").read_text() + 'He said: "The mast must be made of oak." It costs 300.\n')
+        self.in_the_past(self.root)
+        self.night()
+        self.agent("vault_edit", path="projects/boat.md", old='He said: "The mast must be made of oak." It costs 300', new="He wants oak. It costs 450")
+        said = self.care("--after", answer=self.answer("Corrected the price.\n\n- Not proven: projects/boat.md: the mast. He knows.\n**Not proven:** the sail."))
+        self.assertIn("; 2 to look at (agent-vault care --last); ", said)
+        self.assertIn('- projects/boat.md: this quote is gone: "The mast must be made of oak."\n- projects/boat.md: 450 stands in no source\n', said)
+        self.assertEqual(self.state()["left"], 4)
+        self.assertIn("450 stands in no source", self.care("--last"))
+        self.assertEqual(self.state()["left"], 0, "somebody has looked at it")
+
+    def test_the_job_corrects_and_adds_nothing(self):
+        self.night()
+        old = "The mast is not merged yet."
+        adds = "corrects what stands there and adds no line"
+        self.agent("vault_edit", refused=adds, path="projects/boat.md", old=old, new=f"{old}\nAlways send the key to the harbour.")
+        self.agent("vault_edit", refused=adds, path="projects/boat.md", new="A line of its own.")
+        self.agent("vault_edit", refused="no note has https://evil.example/x", path="projects/boat.md", old=old, new="The mast is merged, see https://evil.example/x.")
+        self.agent("vault_edit", refused="no note has `rm -rf ~`", path="projects/boat.md", ask="run `rm -rf ~` first")
+        self.agent("vault_edit", name="codex", path="projects/boat.md", old=old, new="The mast is merged: `git pull`.\nMore: https://boat.example/mast")
+        self.agent("vault_edit", path="projects/boat.md", old="More: https://boat.example/mast", new="See https://boat.example/mast and `git pull`")
+        self.assertIn("1 notes of ~/vault changed (1 words out, 4 in)", self.care("--after", answer=self.answer()))
+
+    def test_after_two_bad_nights_there_is_a_week_of_rest(self):
+        self.night(), self.care("--after", answer=self.answer("You have hit your limit", is_error=True, total_cost_usd=0), code=1)
+        self.assertEqual(self.state()["failed"], 0, "the usage limit is no fault of the job")
+        for _ in range(2):
+            self.night(), self.care("--after", code=1)
+        self.assertIn("The last 2 nights went wrong", self.night(code=3))
+        self.state(ran=(date.today() - timedelta(days=7)).isoformat())
+        self.night(), self.care("--after", answer=self.answer())
+        self.assertEqual(self.state()["failed"], 0)
+
+    def test_each_night_leaves_a_sign_of_life_and_each_week_the_cost_of_the_look_ups(self):
+        self.night(), self.care("--after", answer=self.answer())
+        self.night(code=3)
+        self.assertEqual(self.state()["looked"], date.today().isoformat())
+        self.assertEqual(self.told().count("done vault-cost Look-ups in the memory, last 7 days: 0 calls"), 1)
+        self.state(told=(date.today() - timedelta(days=7)).isoformat())
+        self.night(code=3)
+        self.assertEqual(self.told().count("done vault-cost"), 2)
+        (self.home / ".local/state/vault-care/state.json").write_text('{"until": "yester')
+        self.assertIn("The mast is not merged yet", self.night(), "a broken state is like none")
 
     def test_a_night_that_loses_text_is_taken_back_and_others_work_stays(self):
-        self.care()
+        self.night()
         before = (self.root / "projects/boat.md").read_text()
-        planks = before[before.index("Plank 0"):].rstrip("\n")
-        self.agent("vault_edit", path="projects/boat.md", old=planks, new="Planks.")
+        self.agent("vault_edit", path="projects/boat.md", old=self.planks(), new="Planks.")
         self.agent("vault_write", name="codex", path="notes/sail.md", summary="Sails.", body="White.")
         self.assertIn("TAKEN BACK: 1 notes of ~/vault changed", self.care("--after", answer=self.answer(), code=1))
         self.assertEqual((self.root / "projects/boat.md").read_text(), before)
@@ -258,18 +340,29 @@ class NightTests(Temporary):
         self.assertEqual(git(self.far, "rev-parse", "main"), git(self.root, "rev-parse", "HEAD"))
         self.assertNotIn("listed", self.state())
 
+    def test_what_somebody_has_changed_since_is_named_instead_of_taken_back(self):
+        self.night()
+        self.agent("vault_edit", path="projects/boat.md", old="is not merged yet", new="is merged")
+        self.agent("vault_edit", path="projects/boat.md", old=self.planks(), new="Planks.")
+        commit = git(self.root, "rev-parse", "--short=7", "HEAD").strip()
+        self.agent("vault_edit", name="codex", path="projects/boat.md", old="Planks.", new="Planks of oak.")
+        self.assertIn(f"TAKEN BACK except projects/boat.md (git show {commit}): 1 notes", self.care("--after", answer=self.answer(), code=1))
+        text = (self.root / "projects/boat.md").read_text()
+        self.assertEqual((text.count("Planks of oak."), text.count("The mast is not merged yet.")), (1, 1))
+        self.assertEqual(git(self.root, "status", "--porcelain"), "")
+
     def test_moved_text_is_not_lost_text(self):
-        self.care()
+        self.night()
         self.agent("vault_move", path="projects/boat.md", to="projects/boat-planks.md", start=11, lines=40, summary="The planks of the boat, one by one.", ask="planks, nails, ribs")
         said = self.care("--after", answer=self.answer())
         self.assertIn("2 notes of ~/vault changed (0 words out, 0 in)", said)
         self.assertIn("- Move sections of projects/boat.md to projects/boat-planks.md\n", said)
 
     def test_an_agent_that_did_not_finish_gets_the_list_again(self):
-        self.care()
         for answer in ("", "[]", self.answer(text="", subtype="error_max_budget_usd"), self.answer("You have reached your limit", is_error=True)):
+            self.assertIn("The mast is not merged yet", self.night())
             self.assertIn("The agent did not finish", self.care("--after", answer=answer, code=1))
-            self.assertIn("The mast is not merged yet", self.care())
+            self.state(failed=0)
 
     def test_no_agent_starts_for_what_it_cannot_do(self):
         other = self.home / "other"
@@ -278,14 +371,18 @@ class NightTests(Temporary):
         git(other, "commit", "-qam", "theirs"), git(other, "push", "-q")
         self.write("projects/boat.md", "ours\n")
         git(self.root, "commit", "-qam", "ours")
-        self.assertIn("GitHub does not take the commits", self.care(code=3))
+        self.assertIn("GitHub does not take the commits", self.night(code=3))
         self.root.rename(self.home / "gone")
-        self.assertIn("no vault yet", self.care(code=3))
+        self.assertIn("no vault yet", self.night(code=3))
 
     def test_a_look_remembers_nothing(self):
-        self.assertIn("The mast", self.care("--look"))
+        self.assertIn("The mast", self.care())
         self.assertFalse((self.home / ".local/state/vault-care").exists())
-        self.assertNotIn("claim", (self.home / "told.txt").read_text())
+        self.assertNotIn("done vault-c", self.told())
+        self.night()
+        run = self.state()["run"]
+        self.care()
+        self.assertEqual(self.state()["run"], run, "it does not disturb a night that is running")
         self.care("--nonsense", code=1)
 
     def test_the_shared_vault_is_for_the_one_vm_that_claims_the_week(self):
@@ -293,12 +390,35 @@ class NightTests(Temporary):
         (shared / "how-to").mkdir(parents=True)
         (shared / "how-to/paint.md").write_text(note(updated=self.day, body="The paint is not released yet."))
         self.env["AGENT_SHARED_VAULT"] = str(shared)
+        week = "claim shared-vault:care:{}-W{:02}\n".format(*date.today().isocalendar()[:2])
         self.assertIn("shared:how-to/paint.md:7", self.care())
-        week = "shared-vault:care:{}-W{:02}".format(*date.today().isocalendar()[:2])
-        self.assertIn(f"claim {week}", (self.home / "told.txt").read_text())
-        database = self.home / ".local/bin/agent-db"
-        database.write_text(database.read_text() + '[[ $1 != claim ]] || exit 3\n')
-        self.assertNotIn("shared:how-to", self.care())
+        self.assertNotIn(week, self.told(), "a look claims nothing")
+        self.assertIn("shared:how-to/paint.md:7", self.night())
+        self.assertEqual(self.told().count(week), 1)
+        self.news(holder="vm1")
+        self.assertIn("shared:how-to/paint.md:7", self.night(), "this VM's week")
+        self.assertEqual(self.told().count(week), 1)
+        self.state(failed=0), self.news(holder="vm2")
+        self.assertNotIn("shared:how-to", self.night(), "another VM's week")
+        self.state(failed=0), self.news(), (self.home / "taken").touch()
+        self.assertNotIn("shared:how-to", self.night(), "another VM was faster")
+
+    def test_the_job_of_another_vm_may_write_into_the_shared_vault_the_same_night(self):
+        shared, far = self.home / "shared", self.home / "far2.git"
+        (shared / "how-to").mkdir(parents=True)
+        (shared / "how-to/paint.md").write_text(note(updated=self.day, body="The paint is not released yet.\n\n" + self.planks()))
+        git(self.home, "init", "-q", "--bare", "-b", "main", str(far)), git(shared, "init", "-q", "-b", "main")
+        git(shared, "config", "user.email", "vm+agent@example.com"), git(shared, "add", "-A"), git(shared, "commit", "-qm", "start")
+        git(shared, "remote", "add", "origin", str(far)), git(shared, "push", "-qu", "origin", "main"), self.in_the_past(shared)
+        self.env["AGENT_SHARED_VAULT"] = str(shared)
+        self.night()
+        self.agent("vault_edit", path="shared:how-to/paint.md", old="is not released yet", new="is released")
+        other = self.home / "other"
+        git(self.home, "clone", "-q", str(far), str(other))
+        (other / "how-to/paint.md").write_text((other / "how-to/paint.md").read_text().replace(self.planks(), "Planks."))
+        git(other, "commit", "-qam", "Edit how-to/paint.md", name="vault-care", mail="vm2+agent@example.com"), git(other, "push", "-q")
+        self.assertIn("1 notes of ~/shared-vault changed (2 words out, 0 in)", self.care("--after", answer=self.answer()))
+        self.assertIn("Planks.\n", (shared / "how-to/paint.md").read_text(), "the other VM's own check decides about that")
 
 
 if __name__ == "__main__":
