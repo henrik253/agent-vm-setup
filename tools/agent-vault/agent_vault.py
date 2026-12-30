@@ -3,11 +3,12 @@
 
 The memory is ~/vault: an Obsidian vault, which is a folder of Markdown notes in a git
 repo (scripts/enroll-vm-vault.sh sets it up). Claude Code and Codex start this file over
-stdio (MCP: one JSON-RPC message per line). It offers six tools:
+stdio (MCP: one JSON-RPC message per line). It offers seven tools:
 
   vault_search    find notes by words; shows each note's summary and the matching lines, with line numbers
   vault_read      one note, or only the lines a search named
   vault_write     create a note or replace it, with its header (summary, ask, tags, date)
+  vault_index     list a note in index.md: beside the note it belongs with, or in a row of its own
   vault_log       add a dated line to this month's log
   vault_archive   move a note that is no longer true to archive/, with the reason
   vault_check     what needs tidying: missing headers, broken links, stale or long notes
@@ -25,6 +26,8 @@ Two files of a vault say what its agents leave alone:
                   replaced or archived, so nothing of it can get lost.
   .keep-as-is     one note path per line: read, but never replaced or archived (a note
                   the person writes, or one with account data).
+vault_index changes only the one line of index.md it adds to, so the index can grow even
+when it holds a line about a closed topic.
 
 Only the standard library is used, so it runs on the VM's system Python as it is.
 """
@@ -39,7 +42,7 @@ import sys
 from datetime import date, datetime
 from pathlib import Path
 
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 PROTOCOL = "2025-06-18"
 FOLDERS = ("how-to", "sites", "projects", "decisions", "notes", "thoughts")
 MAX_READ = 60_000
@@ -101,9 +104,11 @@ TOOLS = [
     {"name": "vault_write", "title": "Write a note",
      "description": ("Creates a note, or replaces the one at path: read it first and send the whole new text. "
                      f"path is FOLDER/name.md with FOLDER one of {', '.join(FOLDERS)}, and a name in lower case "
-                     "with hyphens; or index.md, the map of the vault. summary is one sentence saying what the "
-                     "note answers. ask is the everyday words somebody would search for who does not know the "
-                     "note: other names, questions, the situation; left out, the note keeps the ask line it has. "
+                     "with hyphens; or index.md, the map of the vault. summary is one sentence of at most 200 "
+                     "characters saying what the note answers. ask is the everyday words somebody would search "
+                     f"for who does not know the note (one line, at most {MAX_ASK} characters): other names, "
+                     "questions, the situation; left out, the note keeps the ask line it has. A new note is "
+                     "then listed in index.md with vault_index. "
                      "Link related notes in body with [[name]]. Put text copied from a website "
                      "or mail in a quote block (lines starting with '> ') and name it in source."),
      "inputSchema": {"type": "object", "additionalProperties": False, "required": ["path", "summary", "body"],
@@ -111,6 +116,14 @@ TOOLS = [
                                     **_text("ask", description="everyday words and questions that should find this note"),
                                     "tags": {"type": "array", "items": {"type": "string"}},
                                     **_text("source", description="'own experience', or the address it came from"), **WHICH}}},
+    {"name": "vault_index", "title": "List a note in the index",
+     "description": ("Lists a note in index.md, the map of the vault, and changes no other line of it. note is its "
+                     "path, e.g. 'projects/restrudel-design-editor'. beside: a note already listed that it belongs "
+                     "with, such as the main note of a note split in parts; the link goes into that note's line. Or "
+                     "when: the situation in which to read it, for a line of its own ('work on X, or answer Y'). "
+                     "label: a few words after the link, e.g. 'the editor'. A note that is listed already stays as it is."),
+     "inputSchema": {"type": "object", "additionalProperties": False, "required": ["note"],
+                     "properties": {**_text("note"), **_text("beside"), **_text("when"), **_text("label"), **WHICH}}},
     {"name": "vault_log", "title": "Add to the log",
      "description": "Adds one dated line to this month's log (log/YYYY-MM.md): what happened, in a sentence.",
      "inputSchema": {"type": "object", "additionalProperties": False, "required": ["entry"],
@@ -339,6 +352,57 @@ class Vault:
         note = " Its old ask line held something shaped like a secret and was left out." if dropped else ""
         return f"{'Replaced' if existed else 'Created'} {rel}.{note} " + self._commit(f"{'Update' if existed else 'Add'} {rel}", [rel])
 
+    def index(self, note: str, beside: str = "", when: str = "", label: str = "") -> str:
+        """List a note in index.md. Only the line it goes into changes: the lines the tools do not show stay."""
+        root, words = self._need(), self.closed()
+        name = self._link_name(note)
+        beside = self._link_name(beside) if str(beside or "").strip() else ""
+        when, label = one_line(when), one_line(label)
+        if self._names(f"{name}\n{beside}\n{when}\n{label}", words):
+            raise VaultError("This names a topic that is closed in this vault (.closed-topics); leave it out.")
+        if name == "index" or not (root / f"{name}.md").is_file():
+            raise VaultError(f"There is no note {name}.md to list: write it first.")
+        if bool(beside) == bool(when):
+            raise VaultError("Give either beside (a note already in the index) or when (a line of its own), not both.")
+        if len(when) > 200 or len(label) > 80 or any(mark in when + label for mark in ("|", "[[", "]]")):
+            raise VaultError("when is one line of at most 200 characters, label at most 80, both without | or [[ ]].")
+        if _SECRETS.search(f"{when}\n{label}"):
+            raise VaultError("This line holds something shaped like a password, key or token; leave it out.")
+        path = root / "index.md"
+        if not path.is_file():
+            raise VaultError("This vault has no index.md yet: write it with vault_write.")
+        rows = path.read_text(errors="replace").split("\n")
+        listed = lambda row, target: any(self._link_name(link, check=False) in (target, target.split("/")[-1])  # noqa: E731
+                                         for link in _LINK.findall(row))
+        if any(listed(row, name) for row in rows):
+            return f"{name} is in index.md already; nothing changed."
+        link = f"[[{name}]]" + (f" ({label})" if label else "")
+        if beside:
+            at = next((i for i, row in enumerate(rows) if listed(row, beside)), None)
+            if at is None:
+                raise VaultError(f"{beside} is not in index.md: list it first, or give when instead.")
+            if self._names(rows[at], words):
+                raise VaultError("The line of that note names a closed topic; give when for a line of its own.")
+            row = rows[at].rstrip()
+            rows[at] = f"{row[:-1].rstrip()}, {link} |" if row.endswith("|") else f"{row}, {link}"
+        else:
+            table = [i for i, row in enumerate(rows) if row.lstrip().startswith("|")]
+            at = table[-1] + 1 if table else len(rows) - (rows[-1] == "")
+            rows.insert(at, f"| {when} | {link} |" if table else f"- {when}: {link}")
+        end = rows.index("---", 1) if rows and rows[0] == "---" and "---" in rows[1:] else 0
+        for i in range(1, end):
+            if rows[i].startswith("updated:"):
+                rows[i] = f"updated: {self.today().isoformat()}"
+        path.write_text("\n".join(rows))
+        return f"Listed {name} in index.md. " + self._commit(f"Index: list {name}", ["index.md"])
+
+    def _link_name(self, note, check: bool = True) -> str:
+        """A note's name as index.md links it: folder/name, without .md."""
+        name = str(note or "").strip().strip("[]").removesuffix(".md").strip("/")
+        if check and not _NOTE_PATH.match(f"{name}.md"):
+            raise VaultError(f"'{note}' is not a note's path (for example projects/restrudel-design-editor).")
+        return name.lower()
+
     def log(self, entry: str) -> str:
         entry = one_line(entry)
         if not entry or len(entry) > 500:
@@ -422,7 +486,7 @@ class Vault:
             by_stem.setdefault(path.stem.lower(), []).append(rel)
         known = set(by_stem) | {rel[:-3].lower() for rel in texts}
         report = {"no_header": [], "broken_links": [], "unlinked": [], "not_in_index": [], "stale": [], "long": [], "same_name": []}
-        closed = self.closed()
+        closed, kept = self.closed(), set(self._listed(".keep-as-is"))
         linked: set[str] = set()
         for rel, (fields, body) in texts.items():
             top = rel.split("/")[0]
@@ -433,6 +497,8 @@ class Vault:
                 elif top != "archive" and not self._names(target, closed):
                     report["broken_links"].append(f"{rel}: [[{target.strip()}]]")
             if top in ("archive", "log") or not _NOTE_PATH.match(rel):   # the README, tools' docs, generated pages
+                continue
+            if rel in kept:                     # nobody may change it, so it is no task
                 continue
             if not fields.get("summary"):
                 report["no_header"].append(rel)
@@ -494,6 +560,9 @@ def call_tool(vault: Vault, name: str, arguments: dict) -> tuple[str, bool]:
         if name == "vault_write":
             return vault.write(arguments.get("path"), arguments.get("summary"), arguments.get("body"),
                                arguments.get("tags") or [], arguments.get("source") or "", arguments.get("ask")), False
+        if name == "vault_index":
+            return vault.index(arguments.get("note"), arguments.get("beside") or "", arguments.get("when") or "",
+                               arguments.get("label") or ""), False
         if name == "vault_log":
             return vault.log(arguments.get("entry")), False
         if name == "vault_archive":

@@ -121,7 +121,8 @@ git -C ~/vault commit -m "WHAT CHANGED" && git -C ~/vault pull --rebase && git -
 - **One topic per note**, in the folder it belongs to: \`how-to/\`, \`sites/\`, \`projects/\`,
   \`decisions/\`, or \`notes/\`; opinions, with a date and how sure, in \`thoughts/\`. The
   name says the content: \`sites/greenhouse.md\`. Link related notes with \[\[name\]\].
-  A note over 8 KB is split by topic: a short main note that links its parts.
+  A note over 8 KB is split by topic: a short main note that links its parts. A new
+  note gets a line in the index: \`vault_index\`.
 - **Every note has an ask line** in its header: the everyday words somebody would search
   for who does not know the note (\`ask\` of \`vault_write\`; left out, the old one stays).
 - **Short events** (did X, Y failed) go to the log: \`vault_log\`.

@@ -10,7 +10,9 @@
 It reads the Claude Code transcripts of this VM (~/.claude/projects) and finds every tool call that looks something up
 in the VM's vault (~/vault) or the shared vault (~/shared-vault): find.py, rg or grep over a vault, cat/sed/head of a
 note, the Read tool, agent-vault's vault_search and vault_read. It prints numbers and note names, never what a note or
-a person said. Codex sessions are not counted yet.
+a person said. Codex sessions are not counted yet, nor the vault-care job's own runs: it reads whole notes to split
+them, which is upkeep and not a look-up. The notes' sizes are read from AGENT_VAULT and AGENT_SHARED_VAULT when they
+are set, the folders agent-vault works on.
 
 The cost of one look-up is what its answer costs when it enters the context (written to the cache once), plus what it
 costs to keep it there: every later request of the same context reads it from the cache again, until the context is
@@ -35,6 +37,7 @@ Every run also keeps the day totals in ~/.local/state/vault-cost/days.json, so t
 from __future__ import annotations
 
 import json
+import os
 import re
 import statistics
 import sys
@@ -42,9 +45,10 @@ from collections import Counter, defaultdict
 from datetime import datetime, timedelta
 from pathlib import Path
 
-CLOSED: tuple[str, ...] = ()                # filled by main() from ~/vault/.closed-topics
+CLOSED: tuple[str, ...] = ()                # filled by main() from the vault's .closed-topics
 PRICE_WRITE, PRICE_READ = 8, 0.2           # dollars per million tokens: written to the cache (1 h), read from it
 NOTE_MAX, INDEX_MAX, PASSAGE = 8 * 1024, 8 * 1024, 2000
+CARE_RUNS = ("-agent-jobs-vault-care",)     # transcripts of the vault-care job (it runs in ~/agent-jobs/vault-care)
 WASTE_MAX, FIRST_MIN = 0.15, 0.6
 LOOKUPS = ("start", "search", "read")      # what an agent pays to find something; "care" is upkeep, "write" is writing
 FOLDERS = "projects|decisions|how-to|sites|notes|thoughts|agents|archive|log"
@@ -152,6 +156,8 @@ def scan(days: int, root: Path, vaults: dict, now: datetime | None = None):
     for file in sorted(root.rglob("*.jsonl")):
         if "remote-control" in file.parts or file.stat().st_mtime < (now - timedelta(days=days)).timestamp():
             continue
+        if file.relative_to(root).parts[0].endswith(CARE_RUNS):
+            continue                                   # the care job reads whole notes to split them: upkeep, not look-ups
         uses, context, turn, in_context = {}, [], [], {}
         requests, last, between, clean = 0, None, [], True
         with file.open("rb") as lines:
@@ -385,12 +391,15 @@ def main(args):
     days = int(args[args.index("--days") + 1]) if "--days" in args else 7
     home = Path.home()
     vaults = {"vault": home / "vault", "shared-vault": home / "shared-vault"}
+    # The notes as they are now: the same folders agent-vault works on (AGENT_VAULT, AGENT_SHARED_VAULT).
+    now_in = {"vault": Path(os.environ.get("AGENT_VAULT") or vaults["vault"]),
+              "shared-vault": Path(os.environ.get("AGENT_SHARED_VAULT") or vaults["shared-vault"])}
     try:
-        CLOSED = tuple(w.strip().lower() for w in (home / "vault/.closed-topics").read_text().splitlines() if w.strip() and not w.startswith("#"))
+        CLOSED = tuple(w.strip().lower() for w in (now_in["vault"] / ".closed-topics").read_text().splitlines() if w.strip() and not w.startswith("#"))
     except OSError:
         CLOSED = ()
     calls, ratio, measured = scan(days, home / ".claude/projects", vaults)
-    r = summary(calls, ratio, measured, size(vaults), days)
+    r = summary(calls, ratio, measured, size(now_in), days)
     r["history"] = keep_days(r, home / ".local/state/vault-cost/days.json", f"{datetime.now().astimezone():%Y-%m-%d}")
     print(json.dumps(r, indent=1) if "--json" in args else report(r, misses="--misses" in args))
     return 0

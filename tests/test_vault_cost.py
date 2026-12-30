@@ -159,6 +159,16 @@ class VaultCostTests(unittest.TestCase):
         calls, _ = self.run_scan()
         self.assertEqual(len(calls), 1)
 
+    def test_the_care_jobs_own_reads_are_upkeep_and_not_counted(self):
+        for name in ("-home-u-agent-jobs-vault-care/run.jsonl", "-w/chat.jsonl"):
+            t = Transcript(self.root / name)
+            r = t.answer("Read", {"file_path": "/home/u/vault/sites/long.md"})
+            t.result(r, "x" * 20_000)
+            t.answer(grew=8000)
+            t.save()
+        calls, _ = self.run_scan()
+        self.assertEqual(len(calls), 1)
+
     def test_old_days_are_kept_when_their_transcripts_are_gone(self):
         state = self.tmp / "state/days.json"
         state.parent.mkdir()

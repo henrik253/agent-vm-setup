@@ -371,7 +371,7 @@ The VM's GitHub token must reach that repo: for a fine-grained token, add the re
 under "Only select repositories" with "Contents: Read and write". If the token may not
 create repos, create it on the host first: `gh repo create agent-vm1-vault --private`.
 
-The agents use the vault through the tool `agent-vault` (search, read, write, log,
+The agents use the vault through the tool `agent-vault` (search, read, write, index, log,
 archive, check), which `setup-agent-vm.sh` installs. Notes sit in `how-to/`, `sites/`,
 `projects/`, `decisions/`, `notes/` and `thoughts/` (opinions), each with a header
 (summary, ask: the words that should find the note, tags, date);
@@ -381,7 +381,8 @@ the tools work on the shared vault of all VMs (`~/shared-vault`). Every change c
 only the note it touched, and a push that is behind first takes the others' commits.
 Two files of a vault say what its agents leave alone: `.closed-topics` (one word per
 line: a topic the person has closed; never listed, shown or changed) and `.keep-as-is`
-(one note path per line: read, never replaced or archived).
+(one note path per line: read, never replaced or archived). `vault_index` lists a note in
+`index.md` and changes no other line of it, so an index that holds a closed line can grow.
 
 Every VM runs the job `vault-care` each night at 03:20, without anything to choose: it
 keeps the memory quick to search. It measures with `agent-vault-cost`, splits up to

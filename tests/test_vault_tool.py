@@ -43,12 +43,12 @@ class VaultToolTests(unittest.TestCase):
         self.assertTrue(failed, text)
         return text
 
-    def test_the_handshake_lists_the_six_tools(self):
+    def test_the_handshake_lists_the_seven_tools(self):
         answer = vault_tool.handle(self.vault, {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})["result"]
         self.assertEqual(answer["serverInfo"]["name"], "agent-vault")
         tools = vault_tool.handle(self.vault, {"jsonrpc": "2.0", "id": 2, "method": "tools/list"})["result"]["tools"]
         self.assertEqual([tool["name"] for tool in tools],
-                         ["vault_search", "vault_read", "vault_write", "vault_log", "vault_archive", "vault_check"])
+                         ["vault_search", "vault_read", "vault_write", "vault_index", "vault_log", "vault_archive", "vault_check"])
         self.assertFalse(any("delete" in tool["name"] for tool in tools))
         out = io.StringIO()
         vault_tool.serve(io.StringIO('{"jsonrpc":"2.0","id":7,"method":"ping"}\nnot json\n'), out, self.vault)
@@ -299,6 +299,35 @@ class VaultToolTests(unittest.TestCase):
         report = self.vault.check()
         self.assertEqual([item.split(":")[0] for item in report["long"]], ["notes/big.md"])
         self.assertEqual(report["not_in_index"], ["notes/big.md"])
+
+    def test_a_note_kept_as_it_is_is_no_task_for_the_check(self):
+        (self.root / "notes").mkdir()
+        (self.root / "notes/his.md").write_text("no header\n" + "word " * 2000)
+        (self.root / ".keep-as-is").write_text("notes/his.md\n")
+        report = self.vault.check()
+        self.assertEqual((report["no_header"], report["long"]), ([], []))
+
+    def test_the_index_gets_one_line_and_keeps_the_lines_the_tools_do_not_show(self):
+        (self.root / ".closed-topics").write_text("secretword\n")
+        for name in ("main", "part", "other"):
+            self.ok("vault_write", path=f"projects/{name}.md", summary=f"{name}.", body="x")
+        (self.root / "index.md").write_text(
+            "---\nsummary: The map.\nupdated: 2026-12-01\n---\n\n| You are about to | Read |\n|---|---|\n"
+            "| work on the main thing | [[projects/main]] |\n| the secretword work | [[notes/secretword]] |\n\nEnd.\n")
+        self.refused("vault_write", path="index.md", summary="The map.", body="| a | [[projects/main]] |")
+        self.ok("vault_index", note="projects/part.md", beside="projects/main", label="its parts")
+        self.ok("vault_index", note="projects/other", when="do the other thing")
+        self.assertIn("already", self.ok("vault_index", note="projects/part", when="again"))
+        text = (self.root / "index.md").read_text()
+        self.assertIn("| work on the main thing | [[projects/main]], [[projects/part]] (its parts) |\n", text)
+        self.assertIn("| the secretword work | [[notes/secretword]] |\n| do the other thing | [[projects/other]] |\n\nEnd.\n", text)
+        self.assertIn("updated: 2026-12-18", text)
+        self.refused("vault_index", note="projects/missing", when="x")
+        self.refused("vault_index", note="projects/other", beside="projects/main", when="both")
+        self.refused("vault_index", note="projects/other", when="a | b")
+        self.refused("vault_index", note="projects/part", when="the secretword plan")
+        self.refused("vault_index", note="projects/part", beside="notes/secretword")
+        self.refused("vault_index", note="../outside", when="x")
 
     def test_the_shared_vault_is_reached_with_vault_shared(self):
         shared = Path(self.temp.name) / "shared-vault"
