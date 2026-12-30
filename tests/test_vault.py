@@ -91,9 +91,24 @@ class VaultTest(unittest.TestCase):
         tool.parent.mkdir(parents=True)
         tool.write_text(f'#!/bin/sh\necho "$*" >>"{self.fake}/tool"\n')
         tool.chmod(0o755)
+        used = lambda: (self.fake / "tool").read_text().splitlines()  # noqa: E731
         self.assertEqual(self.run_script().returncode, 0)
+        self.assertEqual(used(), ["start --install"], "a new vault has no memory to bring back")
         subprocess.run(["bash", str(ENROLL), "--rules", "agent-vm9"], env=self.env, check=True, capture_output=True)
-        self.assertEqual((self.fake / "tool").read_text().splitlines(), ["start --install", "tidy --restore", "start --install"])
+        self.assertEqual(self.run_script().returncode, 0)
+        self.assertNotIn("tidy --restore", used(), "what Claude Code has forgotten here since stays forgotten")
+        subprocess.run(["rm", "-rf", str(self.home / "vault")], check=True)
+        self.assertEqual(self.run_script().returncode, 0)
+        self.assertEqual(used()[3:], ["start --install", "tidy --restore"], "a new machine")
+
+    def test_text_nobody_has_committed_is_not_taken_for_an_agents(self):
+        self.assertEqual(self.run_script().returncode, 0)
+        (self.home / "vault/notes/his.md").write_text("his words\n")
+        (self.home / "vault/README.md").unlink()                          # this one the script writes again
+        self.assertEqual(self.run_script().returncode, 0)
+        log = subprocess.run(["git", "-C", str(self.home / "vault"), "log", "--format=%an <%ae> %s"], env=self.env, capture_output=True, text=True, check=True).stdout.splitlines()
+        self.assertEqual(log[1], "unsaved text <test+unsaved@example.com> Unsaved text in 2 files")
+        self.assertTrue(log[0].startswith("agent-vm9 <test+agent@example.com>"), log[0])
 
     def test_the_rules_alone_need_no_github_and_change_nothing_else(self):
         def rules():

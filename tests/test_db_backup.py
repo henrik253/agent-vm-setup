@@ -115,6 +115,14 @@ class BackupTests(unittest.TestCase):
         self.assertEqual(self.run_backup("--restore").returncode, 0)
         self.assertEqual((self.fake / "where").read_text(), f"mongodb://vm:word@host/agents?authSource=admin {self.home}/agent-db-backup\n")
         self.assertNotIn("word", (self.fake / "mongosh").read_text())                   # a login never stands in a command
+        backup, other = self.home / "agent-db-backup", self.home / "other"
+        subprocess.run("git add -A && git commit -qm 'Backup of the first night' && git push -q", shell=True, cwd=backup, env=self.env, check=True)
+        subprocess.run(["git", "clone", "-q", str(self.fake / "agent-db-backup.git"), str(other)], env=self.env, check=True)
+        subprocess.run("echo new >agents/worklog.jsonl && git commit -qam 'Backup of the second night' && git push -q", shell=True, cwd=other, env=self.env, check=True)
+        self.assertRegex(self.run_backup("--restore").stdout, r"Loading the backup of \d{4}-\d\d-\d\d: Backup of the second night")
+        self.assertEqual((backup / "agents/worklog.jsonl").read_text(), "new\n")
+        subprocess.run(["git", "checkout", "-q", "HEAD~1"], cwd=backup, env=self.env, check=True)
+        self.assertIn("Backup of the first night", self.run_backup("--restore").stdout, "the night somebody has chosen")
         self.run_backup("--restore", AGENT_DB_RESTORE_URI="mongodb://elsewhere/")
         self.assertIn("mongodb://elsewhere/ ", (self.fake / "where").read_text())
 

@@ -300,7 +300,7 @@ class JobRunnerTests(unittest.TestCase):
             (bin_ / "claude").write_text('#!/usr/bin/env bash\ncat >"$HOME/asked.txt"\necho "$@" >"$HOME/how.txt"\necho "it is tidy"\n')
             (bin_ / "agent-look").write_text('#!/usr/bin/env bash\necho "split $1.md"\nexit "$(cat "$HOME/code")"\n')
             (bin_ / "agent-check").write_text('#!/usr/bin/env bash\necho "checked with $1: $(cat)"\nexit 1\n')
-            (bin_ / "timeout").write_text('#!/usr/bin/env bash\necho "$1 $2 $3" >"$HOME/limit.txt"\nshift 3\nexec "$@"\n')
+            (bin_ / "timeout").write_text('#!/usr/bin/env bash\necho "$1 $2 $3 $4" >"$HOME/limit.txt"\nshift 4\nexec "$@"\n')
             for name in ("agent-job", "claude", "agent-look", "agent-check", "timeout"):
                 (bin_ / name).chmod(0o755)
             job = {"name": "tidy", "agent": "claude-code", "prompt": "Tidy up.\nThen stop.", "first": "agent-look long",
@@ -337,7 +337,7 @@ class JobRunnerTests(unittest.TestCase):
             self.assertIn('"agent-vault":{"type":"stdio","command":"/x/vault","env":{"GIT_AUTHOR_NAME":"tidy"}}', how())
             for minutes, seconds in ((None, 720), (25, 1320), (2, 60)):      # systemd ends the job three minutes later, and then no check would run
                 run(0, timeout_minutes=minutes)
-                self.assertEqual((home / "limit.txt").read_text(), f"-k 20 {seconds}\n")
+                self.assertEqual((home / "limit.txt").read_text(), f"--foreground -k 20 {seconds}\n")
             self.assertEqual(run(0, 1, first="true")[1], None, "a program that prints no list and does not say so is broken")
             lock = subprocess.Popen(["flock", str(home / "agent-jobs/tidy/.lock"), "sleep", "30"])
             try:

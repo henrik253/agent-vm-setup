@@ -234,7 +234,7 @@ run_check() {
       printf "$fmt" "$name" "not installed yet (comes with its login from the host)"
     fi
   done < <(jq -r '.tools[] | [.name, .kind, .scope, .command] | @tsv' "$TOOLS_REGISTRY" 2>/dev/null)
-  if [[ -x $HOME/.local/bin/agent-vault ]] && ! "$HOME/.local/bin/agent-vault" help 2>/dev/null | grep -q "agent-vault find"; then
+  if [[ -x $HOME/.local/bin/agent-vault ]] && ! "$HOME/.local/bin/agent-vault" help </dev/null 2>/dev/null | grep -q "agent-vault find"; then
     printf "$fmt" "agent-vault" "${c_red}an old version (run ./setup-agent-vm.sh --memory)${c_off}"
   fi
   if jq -e '[.hooks.SessionStart[]?.hooks[]?.command // ""] | any(contains("agent-vault"))' "$HOME/.claude/settings.json" >/dev/null 2>&1; then
@@ -802,6 +802,8 @@ EOF
 # agent-vault: the memory of this VM's agents in the shell (agent-vault help).
 # Written by setup-agent-vm.sh from tools/agent-vault/agent_vault.py.
 [[ \$# -gt 0 ]] || set -- help
+# When a release is taken back, the files beside this one are older than it, and would answer nothing at all.
+[[ -f "$lib/vault_start.py" ]] || { echo "agent-vault: the memory tool here is older than this command. In agent-vm-setup: ./setup-agent-vm.sh --memory" >&2; exit 1; }
 exec /usr/bin/python3 -I "$lib/agent_vault.py" "\$@"
 EOF
   cat >"$bin/agent-vault-cost" <<EOF
@@ -861,7 +863,6 @@ setup_jobs() {
     jq -e --arg n "$name" '.jobs[] | select(.name == $n)' "$JOBS_REGISTRY" >/dev/null \
       || die "AGENT_JOBS: there is no job '$name' in jobs/registry.json"
   done
-  echo "$chosen" >"$JOBS_CONF/enabled"      # read above: a command that writes this file cannot read it any more
   install_vault_tool
   install_backup_tool
 
@@ -914,11 +915,12 @@ fi
 # through Bash and no other command, no other built-in tool. Anything else is refused, not asked about. Commits a
 # server makes carry the job's name. max_units ends a run that costs more, in dollars at list price, and timeout one
 # that takes too long, three minutes before systemd ends the job: the program in after has to check it all the same.
+# (--foreground: a run started by hand ends with Ctrl-C or when its window is closed.)
 mcp=$(jq -c --arg n "$name" '{mcpServers: (.mcp | with_entries(.value = {type: "stdio", command: .value, env: {GIT_AUTHOR_NAME: $n}}))}' "$job")
 allowed=$(jq -r '. as $job | [(.mcp | keys[] as $t | "mcp__" + $t + ($job.calls[$t] | if . then "__" + .[] else "" end)),
   (.commands[] | "Bash(" + . + " *)")] | join(",")' "$job")
 builtin=$(jq -r 'if (.commands | length) > 0 then "Bash" else "" end' "$job")
-run=(timeout -k 20 "$(jq -r '[(.timeout_minutes // 15) * 60 - 180, 60] | max' "$job")" claude -p --strict-mcp-config --mcp-config "$mcp" --tools "$builtin" --allowedTools "$allowed" --permission-mode dontAsk
+run=(timeout --foreground -k 20 "$(jq -r '[(.timeout_minutes // 15) * 60 - 180, 60] | max' "$job")" claude -p --strict-mcp-config --mcp-config "$mcp" --tools "$builtin" --allowedTools "$allowed" --permission-mode dontAsk
   --max-budget-usd "$(jq -r '.max_units // 5' "$job")" --output-format)
 if [[ -n $after ]]; then
   read -ra words <<<"$after"
@@ -992,6 +994,7 @@ RandomizedDelaySec=60
 WantedBy=timers.target
 EOF
   done
+  echo "$chosen" >"$JOBS_CONF/enabled"      # not before: a choice that cannot be installed must not stop the next run too
   systemctl --user daemon-reload
   for name in $jobs; do
     systemctl --user enable --now "agent-job-$name.timer" >/dev/null

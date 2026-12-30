@@ -133,7 +133,7 @@ EOF
 put_block() {
   local file=$1 tmp
   if [[ -f $file ]] && grep -qF -- "${begin%% (*}" "$file" && ! grep -qxF -- "$end" "$file"; then
-    echo "$file was left as it is: the block in it has lost its last line, '$end'. Put it back, then run this again." >&2
+    echo "$file was left as it is: the block in it has lost its last line, '$end'. Put it back right below the block's last sentence, then run this again." >&2
     return 0
   fi
   mkdir -p "$(dirname "$file")"

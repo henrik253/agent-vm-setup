@@ -32,9 +32,9 @@ class ReleaseTests(unittest.TestCase):
         (self.home / ".local/bin/agent-mail-mcp").chmod(0o755)
         self.env = {"HOME": str(self.home), "USER": "someone", "PATH": f"{self.home}/.local/bin:{fakes}:{os.environ['PATH']}"}
 
-    def release(self, **more):
+    def release(self, code=0, **more):
         done = subprocess.run(["bash", "-c", "source ./setup-agent-vm.sh; setup_jobs"], cwd=ROOT, env={**self.env, **more}, capture_output=True, text=True, timeout=120)
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(done.returncode, code, done.stdout + done.stderr)
         return done.stdout
 
     def run_here(self, *command):
@@ -52,6 +52,11 @@ class ReleaseTests(unittest.TestCase):
             self.assertTrue(command == "agent-db" or shutil.which(command, path=self.env["PATH"]), command)
         self.assertIn("enable --now agent-job-vault-tidy.timer", (self.home / "asked").read_text())
         self.assertNotIn("sudo", (self.home / "asked").read_text())
+        self.assertIn("agent-vault-cost --misses", self.run_here("agent-vault", "cost", "--help").stdout)
+        next((self.home / ".local").rglob("vault_start.py")).unlink()                      # as a release that was taken back leaves it
+        old = self.run_here("agent-vault", "find", "boat")
+        self.assertEqual((old.returncode, old.stdout), (1, ""))
+        self.assertIn("./setup-agent-vm.sh --memory", old.stderr)
         self.assertFalse((self.home / ".claude/CLAUDE.md").exists(), "no vault here, so no rules about one")
         self.assertFalse((self.home / ".claude/settings.json").exists(), "and nothing to show when a session starts")
 
@@ -67,6 +72,13 @@ class ReleaseTests(unittest.TestCase):
         for chosen in ({"AGENT_JOBS": "inbox-check db-backup"}, {}, {}):
             self.assertNotIn("Removed", self.release(**chosen))
             self.assertEqual(jobs(), ["db-backup", "inbox-check", "vault-tidy"])
+        (Path(self.env["PATH"].split(":")[1]) / "systemd-analyze").write_text("#!/bin/sh\nexit 1\n")
+        chosen = (self.home / ".config/agent-jobs/enabled").read_text()
+        self.release(code=1, AGENT_JOBS="inbox-check")                                   # a run that breaks off
+        self.assertEqual((self.home / ".config/agent-jobs/enabled").read_text(), chosen, "is not the new choice")
+        (Path(self.env["PATH"].split(":")[1]) / "systemd-analyze").write_text(FAKE)
+        self.release()
+        self.assertEqual(jobs(), ["db-backup", "inbox-check", "vault-tidy"])
         self.assertIn("Removed the job db-backup", self.release(AGENT_JOBS=""))
         self.release()
         self.assertEqual(jobs(), ["vault-tidy"])

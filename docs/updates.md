@@ -54,7 +54,9 @@ managed release and pauses future updates. The initial host deployment falls bac
 to the original working directory on a failed health check. A failed VM install
 restores backed-up files and restarts services. Do not roll a VM
 back past the release that brought `agent-vault start`: the memory tool before it does not
-fit the rules and the start hook that later releases have written. Inspect the coordinator journal
+fit the rules and the start hook that later releases have written. When that release itself fails
+in a VM and is taken back, `agent-vault` says there that its tool is older: run
+`./setup-agent-vm.sh --memory` from the checkout. Inspect the coordinator journal
 if recovery fails or SSH disconnects midway. Cached releases remain under
 ~/.local/state/agent-updates. Preserve current and previous releases.
 

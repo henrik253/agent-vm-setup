@@ -4,7 +4,8 @@
 #   agent-db-backup            export the database `agents`, commit what changed, push
 #   agent-db-backup --restore  load the backup into the shared database this VM is signed in to, when that is still
 #                              empty (a new host); or into the one at AGENT_DB_RESTORE_URI (a variable, so that a
-#                              login never stands in a command). Fetches the backup from GitHub if it is not here.
+#                              login never stands in a command). It takes the newest backup from GitHub; when an
+#                              older commit is checked out in the folder, it takes that night.
 #
 # The backup is ~/agent-db-backup, with the private repo agent-db-backup as its remote; both are made on the
 # first run. One VM does it (AGENT_JOBS="db-backup"). It holds no secrets, because the database holds none, but
@@ -22,7 +23,11 @@ if [[ ${1:-} == --restore ]]; then
   uri=${AGENT_DB_RESTORE_URI:-$(sed -n 's/^AGENT_DB_URI=//p' "$HOME/.config/agent-vm/db.env" 2>/dev/null || true)}
   [[ -n $uri ]] || { echo "This VM has no login for the shared database yet (setup-host-db.sh --add-vm), and AGENT_DB_RESTORE_URI is not set." >&2; exit 1; }
   [[ -d $backup/.git ]] || gh repo clone "$name" "$backup" -- --quiet || { echo "The repo $name could not be cloned." >&2; exit 1; }
+  if git -C "$backup" symbolic-ref --quiet HEAD >/dev/null; then      # no earlier night is checked out
+    git -C "$backup" pull --quiet --ff-only || echo "GitHub did not give the newest backup; what is here is used." >&2
+  fi
   [[ -f $backup/agents/_about.json ]] || { echo "There is no backup in $backup." >&2; exit 1; }
+  git -C "$backup" log -1 --format="Loading the backup of %cd: %s" --date=short
   AGENT_DB_RESTORE_URI=$uri exec mongosh --nodb --quiet --file "$here/restore.js"
 fi
 [[ $# == 0 ]] || { sed -n '2,/^set /{/^set /d;s/^# \{0,1\}//;p}' "${BASH_SOURCE[0]}" >&2; exit 1; }

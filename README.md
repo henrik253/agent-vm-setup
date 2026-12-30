@@ -379,7 +379,7 @@ What is kept where:
 | `~/vault` | What this VM's agents learned: one topic per note, in `how-to/`, `sites/`, `projects/`, `decisions/`, `notes/`, and opinions in `thoughts/` | the agents of this VM |
 | `~/shared-vault`, a second repo you can add | What is true on every VM | all agents |
 | The shared database | Who does what, what is done | all agents |
-| `~/.local/state/agent-vault/said` | What you and the agents wrote in the chats, since Claude Code deletes its own files after 30 days. Only on this VM, without lines that give a password | `agent-vault said` |
+| `~/.local/state/agent-vault/said` | What you and the agents wrote in the chats, since Claude Code deletes its own files after 30 days. Only on this VM, without lines that seem to give a password | `agent-vault said` |
 
 **The tool** `agent-vault` (`setup-agent-vm.sh` installs it) works on both vaults: search,
 read, edit, write, move, index, log, archive, check. In the shell the same is
@@ -420,18 +420,19 @@ for two things only, and costs about 0.7 dollars at list price then:
 - **Notes that are too long for how they are used:** over 8 KB, and read whole so often
   that a split pays within four weeks. The agent moves sections word for word.
 
-While it is there, it repairs links and headers. It has five tools of `agent-vault` and no
-shell: it cannot rewrite or archive a note, and the tools refuse a line of its own and a
-command or address that no note has, since what it reads can come from outside. Then the
-program counts the words that are gone from the notes and those that are new. If they are
-more than corrections take, it takes the night's changes back. A night that was broken off
-is checked by the next one, and after two bad nights no agent starts for a week.
+While it is there, it repairs links and headers. What it reads can come from outside, so it
+has five tools of `agent-vault` and no shell: it cannot rewrite or archive a note, and the
+tools refuse a line of its own, a change to a quote, and a `command` or web address that no
+note has. Then the program counts the words that are gone from the notes and those that are
+new. If they are more than corrections take, it takes the night's changes back. A night that
+was broken off is checked by the next one, and after two bad nights no agent starts for a
+week.
 
 The worklog gets one entry with the result, and `agent-vault tidy --last` shows every change
 and what the night could not settle. The start page of a session says when something waits
 there, and when the nights stand still. `agent-vault tidy` alone shows what would be done
 now. The first VM that finds work in the shared vault in a week claims it and looks after
-it. To let only the program run, take `prompt` out of the job.
+it.
 
 Each night, with or without an agent, the program also brings both vaults up to date with
 GitHub, adds what was said to this VM's record and copies Claude Code's own memory
@@ -503,8 +504,11 @@ that choose it:
 
 ```bash
 AGENT_JOBS="inbox-check" ./setup-agent-vm.sh     # this VM runs the job from now on
+AGENT_JOBS="inbox-check db-backup" ./setup-agent-vm.sh    # and this one too
 AGENT_JOBS="" ./setup-agent-vm.sh                # this VM runs only the jobs every VM runs
 ```
+
+`AGENT_JOBS` names all jobs the VM has chosen: one that is missing there is removed.
 
 A run is `claude -p` in `~/agent-jobs/NAME`, with only the job's tools. Nobody is there
 to approve anything, so everything else is refused; `calls` limits a tool to some of its
@@ -544,8 +548,8 @@ On the host, as admin:
 ./setup-host-db.sh --shell --eval 'db.job_applications.find({status: "applied"})'
 ```
 
-**Backup.** One VM, the one that chooses the job `db-backup` (`AGENT_JOBS="db-backup"
-./setup-agent-vm.sh`), writes the database every night into the private GitHub repo
+**Backup.** One VM, the one that chooses the job `db-backup` ("Tools and jobs" above; beside
+the jobs it has already), writes the database every night into the private GitHub repo
 `agent-db-backup`, which it creates itself: one file per collection, one document per
 line, one commit a night, so every night of the past can be read again. No agent and no
 usage is needed for it. A night that fails leaves an entry in the worklog. The repo holds
@@ -558,9 +562,17 @@ VM", step 3), then run in that VM, before the other VMs are connected:
 agent-db-backup --restore
 ```
 
-It fetches the repo, loads every collection with its indexes, and stops without a change
-when the database holds something already, such as the first entry of a job. MongoDB wants 500 MB of free disk for it. For
-an earlier night, check out its commit in `~/agent-db-backup` first.
+It takes the newest backup from GitHub, loads every collection with its indexes, and stops
+without a change when the database holds something already, such as the first entry of a
+job. MongoDB wants 500 MB of free disk for it. For an earlier night, check out its commit
+first:
+
+```bash
+gh repo clone agent-db-backup ~/agent-db-backup          # where the folder is there already: git -C ~/agent-db-backup fetch --unshallow
+git -C ~/agent-db-backup log --oneline                   # one commit a night
+git -C ~/agent-db-backup checkout COMMIT
+agent-db-backup --restore
+```
 
 ### Agent monitor
 

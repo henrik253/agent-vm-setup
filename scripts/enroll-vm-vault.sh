@@ -15,7 +15,7 @@
 #   --rules   only write what the agents are told, for a VM that has its vault
 set -euo pipefail
 
-rules_only=0
+rules_only=0 fetched=0
 if [[ ${1:-} == --rules ]]; then rules_only=1; shift; fi
 vm=${1:-$(hostname)}
 vault="$HOME/vault"
@@ -53,6 +53,7 @@ if [[ ! -d $vault/.git ]]; then
   [[ ! -e $vault || -z $(ls -A "$vault") ]] || die "$vault exists and is not a git repo. Move it away first."
   if [[ -n $(visibility) ]]; then
     gh repo clone "$owner/$repo" "$vault" -- --quiet || die "could not fetch $owner/$repo"
+    fetched=1
     echo "Fetched the vault that was on GitHub."
   else
     git init --quiet -b main "$vault"
@@ -60,6 +61,12 @@ if [[ ! -d $vault/.git ]]; then
 fi
 cd "$vault"
 mark_commits "$vault"
+
+# Text in the folder that nobody has committed is not this script's: it gets a commit of its own, as from the memory tool.
+if git rev-parse --quiet --verify HEAD >/dev/null && [[ -n $(git status --porcelain) ]]; then
+  git add -A
+  git commit --quiet --author="unsaved text <$(git config user.email | sed 's/+agent/+unsaved/')>" -m "Unsaved text in $(git diff --cached --name-only | wc -l) files"
+fi
 
 # What makes the folder a vault for Obsidian, and the first notes. Existing files stay.
 mkdir -p .obsidian
@@ -125,7 +132,7 @@ mark_commits "$vault"
 tool="$HOME/.local/bin/agent-vault"
 if [[ -x $tool ]]; then
   "$tool" start --install || echo "Claude Code will not show the memory when a session starts: agent-vault start --install failed." >&2
-  if ((!rules_only)); then "$tool" tidy --restore || true; fi
+  if ((fetched)); then "$tool" tidy --restore || true; fi
 fi
 
 # --------------------------------------------------------------------- agent instructions
@@ -174,7 +181,7 @@ EOF
 put_block() {
   local file=$1 tmp
   if [[ -f $file ]] && grep -qF -- "${begin%% (*}" "$file" && ! grep -qxF -- "$end" "$file"; then
-    echo "$file was left as it is: the block in it has lost its last line, '$end'. Put it back, then run this again." >&2
+    echo "$file was left as it is: the block in it has lost its last line, '$end'. Put it back right below the block's last sentence, then run this again." >&2
     return 0
   fi
   mkdir -p "$(dirname "$file")"
