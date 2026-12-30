@@ -292,13 +292,16 @@ class VaultToolTests(unittest.TestCase):
         self.assertTrue(part.endswith("the needle"), part)
         self.assertNotIn("line 40", part)
 
-    def test_check_names_notes_over_the_size_limit_and_notes_the_index_does_not_link(self):
+    def test_check_names_notes_over_the_size_limit_and_notes_the_index_does_not_reach(self):
         self.ok("vault_write", path="notes/big.md", summary="Big.", body="word " * 2000)
         self.ok("vault_write", path="notes/small.md", summary="Small.", body="see [[notes/big]]")
-        self.ok("vault_write", path="index.md", summary="The map.", body="- [[notes/small]]")
+        self.ok("vault_write", path="notes/part.md", summary="A part of small.", body="see [[notes/deeper]]")
+        self.ok("vault_write", path="notes/deeper.md", summary="Two steps away.", body="x")
+        self.ok("vault_write", path="notes/alone.md", summary="Linked from nowhere.", body="x")
+        self.ok("vault_write", path="index.md", summary="The map.", body="- [[notes/small]], [[notes/part]]")
         report = self.vault.check()
         self.assertEqual([item.split(":")[0] for item in report["long"]], ["notes/big.md"])
-        self.assertEqual(report["not_in_index"], ["notes/big.md"])
+        self.assertEqual(report["not_in_index"], ["notes/alone.md"])   # big is a part of small; deeper is linked from part
 
     def test_a_note_kept_as_it_is_is_no_task_for_the_check(self):
         (self.root / "notes").mkdir()

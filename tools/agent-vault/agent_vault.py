@@ -119,7 +119,8 @@ TOOLS = [
     {"name": "vault_index", "title": "List a note in the index",
      "description": ("Lists a note in index.md, the map of the vault, and changes no other line of it. note is its "
                      "path, e.g. 'projects/restrudel-design-editor'. beside: a note already listed that it belongs "
-                     "with, such as the main note of a note split in parts; the link goes into that note's line. Or "
+                     "with; the link goes into that note's line. (A part of a split note needs no line: its main note "
+                     "links it, and every session reads the index, so keep it short.) Or "
                      "when: the situation in which to read it, for a line of its own ('work on X, or answer Y'). "
                      "label: a few words after the link, e.g. 'the editor'. A note that is listed already stays as it is."),
      "inputSchema": {"type": "object", "additionalProperties": False, "required": ["note"],
@@ -134,7 +135,8 @@ TOOLS = [
                      "properties": {**_text("path"), **_text("reason"), **WHICH}}},
     {"name": "vault_check", "title": "Check the vault",
      "description": (f"Lists what needs tidying: notes without a header, links to notes that do not exist, notes "
-                     f"no other note links to, notes index.md does not link, notes not updated for {STALE_DAYS} "
+                     f"no other note links to, notes neither index.md nor a note it links links to (a part is "
+                     f"reached through its main note), notes not updated for {STALE_DAYS} "
                      f"days, notes over {LONG_BYTES // 1024} KB or {LONG_LINES} lines, and notes with the same name."),
      "inputSchema": {"type": "object", "additionalProperties": False, "properties": {**WHICH}},
      "annotations": {"readOnlyHint": True}},
@@ -511,14 +513,19 @@ class Vault:
             if age is not None and age > STALE_DAYS and top in ("sites", "how-to"):
                 report["stale"].append(f"{rel}: updated {age} days ago")
         index = {key.strip().removesuffix(".md").lower() for key in _LINK.findall(texts.get("index.md", ({}, ""))[1])}
+        # A part is reached through its main note: a note linked from a note the index links needs no line of its own.
+        through = set(index)
+        for rel, (_, body) in texts.items():
+            if rel != "index.md" and (rel[:-3].lower() in index or Path(rel).stem.lower() in index):
+                through |= {key.strip().removesuffix(".md").lower() for key in _LINK.findall(body)}
+        through |= {key.split("/")[-1] for key in through}
         for rel in texts:
             top, stem = rel.split("/")[0], Path(rel).stem.lower()
             if not _NOTE_PATH.match(rel) or rel == "index.md":
                 continue
             if stem not in linked:
                 report["unlinked"].append(rel)
-            if ("index.md" in texts
-                    and rel[:-3].lower() not in index and stem not in index):
+            if "index.md" in texts and rel[:-3].lower() not in through and stem not in through:
                 report["not_in_index"].append(rel)
         active = lambda rel: rel.split("/")[0] != "archive"  # noqa: E731
         facts = lambda rel: rel.split("/")[0] not in ("archive", "thoughts")  # an opinion may share its topic's name  # noqa: E731
@@ -533,7 +540,7 @@ class Vault:
 _CHECK_TITLES = (("no_header", "Without a header (summary, tags, updated)"), ("broken_links", "Links to notes that do not exist"),
                  ("same_name", "Notes with the same name"), ("stale", f"Not updated for {STALE_DAYS} days: check before trusting"),
                  ("long", f"Over {LONG_BYTES // 1024} KB or {LONG_LINES} lines: split by topic"), ("unlinked", "No other note links to these"),
-                 ("not_in_index", "index.md does not link these"))
+                 ("not_in_index", "Neither index.md nor a note it links links these: list them with vault_index"))
 
 
 def call_tool(vault: Vault, name: str, arguments: dict) -> tuple[str, bool]:

@@ -169,6 +169,13 @@ class VaultCostTests(unittest.TestCase):
         calls, _ = self.run_scan()
         self.assertEqual(len(calls), 1)
 
+    def test_a_long_note_kept_as_it_is_is_named_apart_from_the_work(self):
+        (self.vault / ".keep-as-is").write_text("# the person's own\nsites/long.md\n")
+        _, r = self.run_scan()
+        self.assertFalse(any("sites/long.md" in x for x in r["too"]))
+        self.assertEqual(len(r["kept_long"]), 1)
+        self.assertIn("vault/sites/long.md", r["kept_long"][0])
+
     def test_old_days_are_kept_when_their_transcripts_are_gone(self):
         state = self.tmp / "state/days.json"
         state.parent.mkdir()

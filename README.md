@@ -389,7 +389,8 @@ keeps the memory quick to search. It measures with `agent-vault-cost`, splits up
 three notes over 8 KB by topic (the costliest first), adds the words of failed searches
 to the ask line of the note that answers them, fixes headers, links and missing index
 lines, and lists notes nobody looked at for 14 days for a person to decide; it never
-archives by itself. On Sundays the first VM to claim the week does the same for the
+archives by itself. A part is reached through its main note, so the index, which every
+session reads, lists only main notes. On Sundays the first VM to claim the week does the same for the
 shared vault. Each night ends with a worklog entry that gives the numbers.
 
 What the look-ups in the vaults cost shows `agent-vault-cost` in the VM: the tokens

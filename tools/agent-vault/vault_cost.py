@@ -274,9 +274,15 @@ def size(vaults: dict):
             else:
                 live.append((p.stat().st_size, rel))
         index = root / "index.md"
+        try:
+            kept = {line.strip() for line in (root / ".keep-as-is").read_text().splitlines() if line.strip() and not line.startswith("#")}
+        except OSError:
+            kept = set()
+        long = [(rel, round(s / 1024, 1)) for s, rel in sorted(live, reverse=True) if s > NOTE_MAX and rel not in START_FILES]
         out[name] = {"notes": len(live), "kb": round(sum(s for s, _ in live) / 1024), "archive_and_log_kb": round(put_away / 1024),
                      "index_kb": round(index.stat().st_size / 1024, 1) if index.exists() else 0.0,
-                     "over_limit": [(rel, round(s / 1024, 1)) for s, rel in sorted(live, reverse=True) if s > NOTE_MAX and rel not in START_FILES],
+                     "over_limit": [(rel, kb) for rel, kb in long if rel not in kept],
+                     "kept_over_limit": [(rel, kb) for rel, kb in long if rel in kept],
                      "largest": [(rel, round(s / 1024, 1)) for s, rel in sorted(live, reverse=True)[:5]],
                      "live": sorted(rel for _, rel in live if re.match(rf"({FOLDERS})/", rel))}
     return out
@@ -318,6 +324,8 @@ def summary(calls, ratio, measured, sizes, days):
         too += [f"TOO LONG: {name}/{rel} is {kb} KB (limit {NOTE_MAX // 1024} KB): split it by topic" for rel, kb in s["over_limit"]]
         if s["index_kb"] * 1024 > INDEX_MAX:
             too.append(f"TOO LONG: {name}/index.md is {s['index_kb']} KB, and every session reads it: shorten the lines")
+    kept_long = [f"KEPT LONG: {name}/{rel} is {kb} KB, but it is kept as it is (.keep-as-is): only the person splits it"
+                 for name, s in sizes.items() for rel, kb in s.get("kept_over_limit", [])]
     if total and lost / total > WASTE_MAX:
         too.append(f"TOO MUCH WASTE: {lost / total:.0%} of the look-ups (limit {WASTE_MAX:.0%})")
     if opened >= 10 and ranks.get(1, 0) / opened < FIRST_MIN:
@@ -330,7 +338,7 @@ def summary(calls, ratio, measured, sizes, days):
             "opened_rank": {str(k): v for k, v in sorted(ranks.items())}, "first_share": round(ranks.get(1, 0) / opened, 2) if opened else None,
             "misses": misses.most_common(20), "not_looked_at": unread, "closed_calls": sum(c["closed"] for c in calls),
             "chars_per_token": round(ratio, 2), "measurements": measured,
-            "sizes": {n: {k: v for k, v in s.items() if k != "live"} for n, s in sizes.items()}, "too": too}
+            "sizes": {n: {k: v for k, v in s.items() if k != "live"} for n, s in sizes.items()}, "too": too, "kept_long": kept_long}
 
 
 def report(r, misses=False):
@@ -359,6 +367,7 @@ def report(r, misses=False):
     long = [x for x in r["too"] if x.startswith("TOO LONG")]
     out += long[:5] + ([f"TOO LONG: {len(long) - 5} more notes (--json lists them all)"] if len(long) > 5 else [])
     out += [x for x in r["too"] if not x.startswith("TOO LONG")]
+    out += r.get("kept_long", [])
     if r.get("history"):
         out.append("Units a day (waste): " + ", ".join(f"{d[5:]} {v['units']:.1f} ({v['waste']:.1f})" for d, v in list(r["history"].items())[-14:]))
     if misses and r["misses"]:
