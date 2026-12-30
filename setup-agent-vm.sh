@@ -806,6 +806,22 @@ EOF
   if [[ -s $HOME/.config/agent-vm/db.env ]]; then bash "$REPO_DIR/scripts/enroll-vm-db.sh" --rules; fi
 }
 
+# agent-db-backup: the shared database in a private GitHub repo. Every VM has the command, for a
+# restore; the one VM that chooses the job db-backup makes the backups.
+install_backup_tool() {
+  local lib="$HOME/.local/lib/agent-tools/agent-db-backup" tool="$HOME/.local/bin/agent-db-backup"
+  install -d -m 0755 "$lib" "$HOME/.local/bin"
+  install -m 0644 "$REPO_DIR/tools/agent-db-backup/dump.js" "$REPO_DIR/tools/agent-db-backup/restore.js" "$lib/"
+  install -m 0755 "$REPO_DIR/tools/agent-db-backup/agent_db_backup.sh" "$lib/"
+  cat >"$tool" <<EOF
+#!/usr/bin/env bash
+# agent-db-backup: the shared database in a private GitHub repo, and the way back (--help).
+# Written by setup-agent-vm.sh from tools/agent-db-backup/.
+exec "$lib/agent_db_backup.sh" "\$@"
+EOF
+  chmod +x "$tool"
+}
+
 # The jobs this VM chose: AGENT_JOBS if set (and then remembered), else what was remembered.
 chosen_jobs() {
   if [[ -n ${AGENT_JOBS+set} ]]; then
@@ -836,6 +852,7 @@ setup_jobs() {
   done
   chosen_jobs >"$JOBS_CONF/enabled"
   install_vault_tool
+  install_backup_tool
 
   cat >"$HOME/.local/bin/agent-job" <<'EOF'
 #!/usr/bin/env bash
@@ -855,13 +872,14 @@ job="$HOME/.config/agent-jobs/$name.json"
 export PATH="$HOME/.local/bin:$PATH"
 export NVM_DIR="$HOME/.nvm"
 . "$NVM_DIR/nvm.sh" >/dev/null 2>&1 || true
-[[ $(jq -r .agent "$job") == claude-code ]] || { echo "agent-job: only claude-code jobs can run yet" >&2; exit 2; }
 work="$HOME/agent-jobs/$name"
 mkdir -p "$work"
 cd "$work"
 # A job can name a program that looks for work first, so that no agent starts when there is none: it ends with 3 then.
 # What it prints is the agent's list of work and stands after the prompt. If it breaks, the agent runs and hears so.
+# A job without a prompt is that program alone.
 first=$(jq -r '.first // empty' "$job")
+prompt=$(jq -r '.prompt // empty' "$job")
 found=""
 if [[ -n $first ]]; then
   read -ra words <<<"$first"
@@ -871,15 +889,17 @@ if [[ -n $first ]]; then
     echo "agent-job: $name has nothing to do ($first): no agent started."
     exit 0
   fi
+  [[ -n $prompt ]] || { echo "$found"; exit "$code"; }
   [[ $code == 0 ]] || found="$first failed (exit code $code). Say so at the end, and work without it. $found"
   found=$(printf '\n\nWhat "%s" found just now:\n\n%s' "$first" "$found")
 fi
+[[ $(jq -r .agent "$job") == claude-code ]] || { echo "agent-job: only claude-code jobs can run yet" >&2; exit 2; }
 # Only the job's tools: its MCP servers and nothing else, its commands through Bash and
 # no other command, no other built-in tool. Anything else is refused, not asked about.
 mcp=$(jq -c '{mcpServers: (.mcp | with_entries(.value = {type: "stdio", command: .value}))}' "$job")
 allowed=$(jq -r '[(.mcp | keys[] | "mcp__" + .), (.commands[] | "Bash(" + . + " *)")] | join(",")' "$job")
 builtin=$(jq -r 'if (.commands | length) > 0 then "Bash" else "" end' "$job")
-printf '%s%s\n' "$(jq -r .prompt "$job")" "$found" | exec claude -p --strict-mcp-config --mcp-config "$mcp" --tools "$builtin" \
+printf '%s%s\n' "$prompt" "$found" | exec claude -p --strict-mcp-config --mcp-config "$mcp" --tools "$builtin" \
   --allowedTools "$allowed" --permission-mode dontAsk --output-format text
 EOF
   chmod 755 "$HOME/.local/bin/agent-job"

@@ -2,8 +2,9 @@
 # agent-db-backup: the shared database in a private GitHub repo, one commit a night, and the way back.
 #
 #   agent-db-backup            export the database `agents`, commit what changed, push
-#   agent-db-backup --restore  load the backup into an EMPTY database: the one at AGENT_DB_RESTORE_URI
-#                              (a variable, so that a login never stands in a command)
+#   agent-db-backup --restore  load the backup into the shared database this VM is signed in to, when that is still
+#                              empty (a new host); or into the one at AGENT_DB_RESTORE_URI (a variable, so that a
+#                              login never stands in a command). Fetches the backup from GitHub if it is not here.
 #
 # The backup is ~/agent-db-backup, with the private repo agent-db-backup as its remote; both are made on the
 # first run. One VM does it (AGENT_JOBS="db-backup"). It holds no secrets, because the database holds none, but
@@ -18,9 +19,11 @@ name=agent-db-backup
 export GIT_TERMINAL_PROMPT=0 AGENT_DB_BACKUP_DIR=$backup
 
 if [[ ${1:-} == --restore ]]; then
-  [[ -n ${AGENT_DB_RESTORE_URI:-} ]] || { echo "Set AGENT_DB_RESTORE_URI to the empty database first." >&2; exit 1; }
-  [[ -f $backup/agents/_about.json ]] || { echo "There is no backup in $backup (gh repo clone $name $backup)." >&2; exit 1; }
-  exec mongosh --nodb --quiet --file "$here/restore.js"
+  uri=${AGENT_DB_RESTORE_URI:-$(sed -n 's/^AGENT_DB_URI=//p' "$HOME/.config/agent-vm/db.env" 2>/dev/null || true)}
+  [[ -n $uri ]] || { echo "This VM has no login for the shared database yet (setup-host-db.sh --add-vm), and AGENT_DB_RESTORE_URI is not set." >&2; exit 1; }
+  [[ -d $backup/.git ]] || gh repo clone "$name" "$backup" -- --quiet || { echo "The repo $name could not be cloned." >&2; exit 1; }
+  [[ -f $backup/agents/_about.json ]] || { echo "There is no backup in $backup." >&2; exit 1; }
+  AGENT_DB_RESTORE_URI=$uri exec mongosh --nodb --quiet --file "$here/restore.js"
 fi
 [[ $# == 0 ]] || { sed -n '2,/^set /{/^set /d;s/^# \{0,1\}//;p}' "${BASH_SOURCE[0]}" >&2; exit 1; }
 

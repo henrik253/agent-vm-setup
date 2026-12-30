@@ -43,7 +43,7 @@ function JobPanel({ job, now }: { job: Job; now: number }) {
       <dl className="catalog__facts">
         <div>
           <dt>Agent</dt>
-          <dd>{agentName(job.agent)}</dd>
+          <dd>{job.prompt ? agentName(job.agent) : "none, a program"}</dd>
         </div>
         <div>
           <dt>Tools</dt>
@@ -60,7 +60,13 @@ function JobPanel({ job, now }: { job: Job; now: number }) {
 
       {job.vms.length === 0 ? (
         <p className="hint">
-          No VM runs this job. In the VM that should: <code>AGENT_JOBS="{job.name}" ./setup-agent-vm.sh</code>
+          {job.everywhere ? (
+            <>No VM runs this job yet. Every VM gets it with its next update, or with <code>./setup-agent-vm.sh</code>.</>
+          ) : (
+            <>
+              No VM runs this job. In the VM that should: <code>AGENT_JOBS="{job.name}" ./setup-agent-vm.sh</code>
+            </>
+          )}
         </p>
       ) : (
         <div className="scroll">
@@ -104,7 +110,11 @@ function JobPanel({ job, now }: { job: Job; now: number }) {
       )}
 
       <h3 className="catalog__sub">Latest runs</h3>
-      {job.runs.length === 0 ? (
+      {!job.prompt ? (
+        <p className="hint">
+          This job is a program, <code>{job.first}</code>, and starts no agent. The table above says how its last run ended.
+        </p>
+      ) : job.runs.length === 0 ? (
         <p className="hint">No run has been logged yet.</p>
       ) : (
         <ul className="catalog__calls">
@@ -122,10 +132,17 @@ function JobPanel({ job, now }: { job: Job; now: number }) {
         </ul>
       )}
 
-      <details className="catalog__more">
-        <summary>What the agent is told</summary>
-        <pre className="catalog__prompt">{job.prompt}</pre>
-      </details>
+      {job.prompt && (
+        <details className="catalog__more">
+          <summary>What the agent is told</summary>
+          {job.first && (
+            <p className="hint">
+              First the program <code>{job.first}</code> looks for work. If there is none, no agent starts.
+            </p>
+          )}
+          <pre className="catalog__prompt">{job.prompt}</pre>
+        </details>
+      )}
     </section>
   );
 }

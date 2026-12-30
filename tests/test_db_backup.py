@@ -100,10 +100,23 @@ class BackupTests(unittest.TestCase):
         self.assertEqual(self.run_backup().returncode, 1)
         self.assertEqual((self.home / "agent-db-backup/mine.txt").read_text(), "mine")
 
-    def test_a_restore_needs_the_address_of_an_empty_database(self):
+    def test_a_restore_goes_to_the_vms_own_database_and_fetches_the_backup(self):
         done = self.run_backup("--restore")
         self.assertEqual(done.returncode, 1)
-        self.assertIn("AGENT_DB_RESTORE_URI", done.stderr)
+        self.assertIn("no login for the shared database", done.stderr)
+        self.assertEqual(self.run_backup().returncode, 0)
+        (self.home / ".config/agent-vm").mkdir(parents=True)
+        (self.home / ".config/agent-vm/db.env").write_text("AGENT_DB_URI=mongodb://vm:word@host/agents?authSource=admin\n")
+        tools = Path(self.env["PATH"].split(":")[0])
+        (tools / "mongosh").write_text('#!/usr/bin/env bash\necho "$*" >"$FAKE/mongosh"\necho "$AGENT_DB_RESTORE_URI $AGENT_DB_BACKUP_DIR" >"$FAKE/where"\n')
+        (tools / "mongosh").chmod(0o755)
+        self.assertIn("no backup", self.run_backup("--restore").stderr)                 # nothing half there is loaded
+        (self.home / "agent-db-backup/agents/_about.json").write_text("{}")
+        self.assertEqual(self.run_backup("--restore").returncode, 0)
+        self.assertEqual((self.fake / "where").read_text(), f"mongodb://vm:word@host/agents?authSource=admin {self.home}/agent-db-backup\n")
+        self.assertNotIn("word", (self.fake / "mongosh").read_text())                   # a login never stands in a command
+        self.run_backup("--restore", AGENT_DB_RESTORE_URI="mongodb://elsewhere/")
+        self.assertIn("mongodb://elsewhere/ ", (self.fake / "where").read_text())
 
 
 if __name__ == "__main__":

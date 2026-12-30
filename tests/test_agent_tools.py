@@ -64,15 +64,15 @@ class CatalogTests(unittest.TestCase):
         self.assertNotRegex(SETUP, r"(?<!un)register_tool agent-mail")
         self.assertEqual([job["name"] for job in JOBS if "agent-mail" in job["tools"]], ["inbox-check"])
 
-    def test_every_job_names_known_tools_a_schedule_and_a_prompt(self):
+    def test_every_job_names_known_tools_a_schedule_and_a_prompt_or_a_program(self):
         tools = {tool["name"] for tool in TOOLS}
         names = [job["name"] for job in JOBS]
         self.assertEqual(len(names), len(set(names)))
         for job in JOBS:
             self.assertRegex(job["name"], r"^[a-z0-9][a-z0-9-]*$")
-            self.assertEqual(job["agent"], "claude-code")  # the only agent the runner starts yet
+            self.assertEqual(job["agent"], "claude-code" if job.get("prompt") else "program")  # the only agent the runner starts yet
             self.assertTrue(set(job["tools"]) <= tools, job["name"])
-            self.assertTrue(job["schedule"] and job["prompt"] and job["title"])
+            self.assertTrue(job["schedule"] and job["title"] and (job.get("prompt") or job.get("first")))
             self.assertNotIn("chrome-devtools", job["tools"], "a job that reads strangers' mail gets no browser")
 
     def test_no_machine_specific_value_in_the_catalogs(self):
@@ -312,12 +312,12 @@ class JobRunnerTests(unittest.TestCase):
                    "mcp": {}, "commands": ["agent-db"]}
             env = {"HOME": str(home), "PATH": f"{bin_}:/usr/bin:/bin:{Path(shutil.which('jq')).parent}"}
 
-            def run(code, **changes):
+            def run(code, ends=0, **changes):
                 (home / "code").write_text(str(code))
                 (home / "asked.txt").unlink(missing_ok=True)
                 (home / ".config/agent-jobs/tidy.json").write_text(json.dumps({k: v for k, v in {**job, **changes}.items() if v is not None}))
                 done = subprocess.run(["bash", str(bin_ / "agent-job"), "tidy"], env=env, capture_output=True, text=True, timeout=30)
-                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertEqual(done.returncode, ends, done.stderr)
                 return done.stdout, (home / "asked.txt").read_text() if (home / "asked.txt").exists() else None
 
             out, asked = run(3)
@@ -329,6 +329,8 @@ class JobRunnerTests(unittest.TestCase):
             asked = run(1)[1]                       # a check that breaks does not end the job in silence
             self.assertIn("agent-look long failed (exit code 1)", asked)
             self.assertEqual(run(3, first=None)[1], "Tidy up.\nThen stop.\n")
+            for code, ends in ((0, 0), (3, 0), (1, 1)):          # a job without a prompt is its program alone: a failure shows in systemd
+                self.assertEqual(run(code, ends, prompt=None, agent="program")[1], None)
             self.assertIn("--permission-mode dontAsk", (home / "how.txt").read_text())
             self.assertIn("Bash(agent-db *)", (home / "how.txt").read_text())
 

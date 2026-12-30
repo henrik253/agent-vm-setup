@@ -492,6 +492,24 @@ On the host, as admin:
 ./setup-host-db.sh --shell --eval 'db.job_applications.find({status: "applied"})'
 ```
 
+**Backup.** One VM, the one that chooses the job `db-backup` (`AGENT_JOBS="db-backup"
+./setup-agent-vm.sh`), writes the database every night into the private GitHub repo
+`agent-db-backup`, which it creates itself: one file per collection, one document per
+line, one commit a night, so every night of the past can be read again. No agent and no
+usage is needed for it. A night that fails leaves an entry in the worklog. The repo holds
+what the database holds, so keep it private.
+
+To bring it back, on a new host whose database is still empty: connect a VM ("Connect a
+VM", step 3), then run in that VM
+
+```bash
+agent-db-backup --restore
+```
+
+It fetches the repo, loads every collection with its indexes, and stops without a change
+when the database holds something already. MongoDB wants 500 MB of free disk for it. For
+an earlier night, check out its commit in `~/agent-db-backup` first.
+
 ### Agent monitor
 
 Open `http://<host address>:8080` from a device in your network, or
@@ -518,7 +536,7 @@ Logs: `~/setup-agent-vm.log` in a VM, `journalctl -u agent-monitor` on the host,
 
 ### Good to know
 
-- The database has no backup. Its data is in `/var/lib/mongodb` on the host.
+- The monitor's database has no backup. All data is in `/var/lib/mongodb` on the host.
 - A VM's login can change and delete everything in `agents`, including other agents'
   entries. The instructions tell the agents not to; nothing enforces it.
 - The monitor stores the agents' prompts, answers and tool output. Known forms of

@@ -179,7 +179,11 @@ export interface Job {
   schedule_text?: string;
   timeout_minutes?: number;
   tools: string[];
-  prompt: string;
+  /** Every VM runs it, without choosing it. */
+  everywhere?: boolean;
+  /** A program that looks for work before an agent starts; without a prompt it is the whole job. */
+  first?: string;
+  prompt?: string;
   vms: JobInVm[];
   runs: Session[];
 }

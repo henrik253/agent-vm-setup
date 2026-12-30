@@ -1,11 +1,13 @@
 // mongosh --nodb --file restore.js: loads a folder that dump.js wrote (AGENT_DB_BACKUP_DIR/DATABASE) into the database at
-// AGENT_DB_RESTORE_URI. Only into empty collections: it never overwrites or mixes.
+// AGENT_DB_RESTORE_URI. Only into empty collections: it never overwrites or mixes. The entry that a VM writes into the
+// worklog when it is enrolled on a new host does not count.
 const fs = require('fs'), path = require('path');
 const name = process.env.AGENT_DB_NAME || 'agents', folder = path.join(process.env.AGENT_DB_BACKUP_DIR || '', name);
 if (!process.env.AGENT_DB_RESTORE_URI) throw new Error('AGENT_DB_RESTORE_URI is not set');
 const about = JSON.parse(fs.readFileSync(path.join(folder, '_about.json'), 'utf8'));
 const target = connect(process.env.AGENT_DB_RESTORE_URI).getSiblingDB(name);
-const full = Object.keys(about.collections).filter((collection) => target.getCollection(collection).findOne() !== null);
+const used = (collection) => target.getCollection(collection).findOne(collection === 'worklog' ? { agent: { $ne: 'setup' } } : {}) !== null;
+const full = Object.keys(about.collections).filter(used);
 if (full.length) throw new Error(`the database ${name} there is not empty (${full.join(', ')}): nothing was changed`);
 let all = 0;
 for (const [collection, { documents, indexes }] of Object.entries(about.collections)) {

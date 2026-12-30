@@ -44,6 +44,21 @@
       "source": "written by scripts/enroll-vm-db.sh (mongosh with the VM's login)"
     },
     {
+      "name": "agent-db-backup",
+      "title": "Backup of the shared database",
+      "kind": "command",
+      "scope": "jobs",
+      "command": "agent-db-backup",
+      "summary": "Writes every collection of the shared database into the private GitHub repo agent-db-backup, one commit a night, and loads such a backup into an empty database (--restore).",
+      "access": "Reads the database 'agents' and pushes to that one private repo; writes to the database only a worklog entry when a backup failed. A restore goes only into empty collections. The monitor's database is not in it: a VM may not read it.",
+      "agents": [
+        "claude-code",
+        "codex",
+        "antigravity"
+      ],
+      "source": "tools/agent-db-backup/ in this repo"
+    },
+    {
       "name": "agent-vault",
       "title": "Memory",
       "kind": "mcp",

@@ -13,7 +13,8 @@ const at = db.getMongo().startSession({ snapshot: true }).getDatabase(name);
 const known = new Set(fs.existsSync(folder) ? fs.readdirSync(folder) : []);
 fs.mkdirSync(folder, { recursive: true });
 const about = { database: name, collections: {} }, written = new Set(['_about.json']);
-for (const { name: collection } of db.getCollectionInfos({ type: 'collection' }, { nameOnly: true })) {
+const byName = (a, b) => (a.name < b.name ? -1 : 1);     // the server gives them in any order, and an unchanged database makes no commit
+for (const { name: collection } of db.getCollectionInfos({ type: 'collection' }, { nameOnly: true }).sort(byName)) {
   if (collection.startsWith('system.')) continue;
   if (!/^[A-Za-z0-9_-]+$/.test(collection)) throw new Error(`unexpected collection name ${JSON.stringify(collection)}`);
   // Once split, a collection stays split: otherwise it would be written anew whenever its size crosses the line.
@@ -35,7 +36,7 @@ for (const { name: collection } of db.getCollectionInfos({ type: 'collection' },
   });
   for (const f of Object.values(files)) { flush(f); fs.closeSync(f.fd); fs.renameSync(`${f.file}.new`, f.file); }
   written.add(split ? collection : `${collection}.jsonl`);
-  const indexes = db.getCollection(collection).getIndexes().filter((index) => index.name !== '_id_').map(({ v, ns, ...index }) => index);
+  const indexes = db.getCollection(collection).getIndexes().filter((index) => index.name !== '_id_').map(({ v, ns, ...index }) => index).sort(byName);
   about.collections[collection] = { documents, indexes };
 }
 // A collection that was dropped goes out of the folder too; git keeps what it was.
