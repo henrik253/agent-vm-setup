@@ -341,6 +341,7 @@ class NightTests(Temporary):
         self.assertIn("- projects/boat.md: The mast is[-not-] merged [-yet.-]{+since May 2.+} Oak", last)
         self.assertRegex(last, r"It is sold \[-in May\.-\]\{\+without asking him\.\+\}")
         self.assertLess(max(map(len, last.splitlines())), 600)
+        self.assertEqual(last.count("The mast is"), 1, "two changes beside each other are shown once")
 
     def test_what_the_night_could_not_settle_waits_for_somebody_who_knows_more(self):
         self.write("projects/boat.md", (self.root / "projects/boat.md").read_text() + 'He said: "The mast must be made of oak." It costs 300.\n')

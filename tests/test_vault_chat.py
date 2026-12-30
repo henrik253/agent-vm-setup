@@ -9,6 +9,7 @@ import json
 import os
 import subprocess
 import tempfile
+import time
 import unittest
 import unittest.mock
 from datetime import datetime, timedelta, timezone
@@ -317,10 +318,16 @@ class SaidTests(unittest.TestCase):
 
     def test_the_lines_that_give_a_secret_are_left_out(self):
         nothing = said.re.compile(r"(?!)")
-        for text in ("the password is hunter2", "Passwort: hunter2", "pw hunter2", "PIN 4711", "password\nhunter2", "das Kennwort lautet hunter2", "api key = hunter2", "wifi passphrase:\n\nhunter2"):
-            self.assertNotRegex(said.without_secrets(text, nothing), "hunter2|4711", text)
-        for text in ("I forgot my password again", "The page asks for a password.", "Use fewer tokens please", "we need a pin board"):
+        for text in ("someone@example.com hunter2x", "login: someone@example.com / hunter2x", "someone@example.com\n\nhunter2x", "Hunter2x", "the password is hunter2", "Passwort: hunter2", "pw hunter2", "PIN 4711", "password\nhunter2", "das Kennwort lautet hunter2", "api key = hunter2", "wifi passphrase:\n\nhunter2"):
+            self.assertNotRegex(said.without_secrets(text, nothing), "(?i)hunter2|4711", text)
+        for text in ("someone@example.com please", "write to someone@example.com before 10:30", "someone@example.com\nis his address since 2025", "0a1b2c3d4e5f", "I forgot my password again", "The page asks for a password.", "Use fewer tokens please", "we need a pin board"):
             self.assertEqual(said.without_secrets(text, nothing), text)
+
+    def test_a_long_line_of_signs_does_not_hold_up_the_record(self):
+        start = time.monotonic()
+        for line in ("-" * 60_000, " " * 60_000 + "x", "pw " + "-" * 60_000, "@" * 60_000):
+            said.without_secrets(line, said.re.compile(r"(?!)"))
+        self.assertLess(time.monotonic() - start, 5)
 
 
 if __name__ == "__main__":

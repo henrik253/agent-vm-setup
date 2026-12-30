@@ -323,10 +323,14 @@ def corrections(vault, commits: list[str], prefix: str) -> list[str]:
             rows.append(f"- {prefix}{title}" + (": " + " / ".join(new) if new else ""))
             continue
         for line in lines:
-            marks = [mark.span() for mark in re.finditer(r"\[-.*?-\]|\{\+.*?\+\}", line)]
-            if marks and not line.startswith("updated: "):      # of a long line every change with some words around it
-                near = [line[max(0, first - 80):last + 60] for first, last in marks] if len(line) > 500 else [line]
-                rows.append(f"- {prefix}{title.removeprefix('Edit ')}: " + " … ".join(near))
+            marks, near = [mark.span() for mark in re.finditer(r"\[-.*?-\]|\{\+.*?\+\}", line)], []
+            for first, last in marks:                     # of a long line every change with some words around it
+                if near and first - 80 <= near[-1][1]:
+                    near[-1][1] = last + 60
+                else:
+                    near.append([max(0, first - 80), last + 60])
+            if marks and not line.startswith("updated: "):
+                rows.append(f"- {prefix}{title.removeprefix('Edit ')}: " + (" … ".join(line[first:last] for first, last in near) if len(line) > 500 else line))
     return rows
 
 
