@@ -8,8 +8,8 @@
     agent-vault-cost --json      everything as JSON, for a program or a scheduled job
 
 It reads the Claude Code transcripts of this VM (~/.claude/projects) and finds every tool call that looks something up
-in the VM's vault (~/vault) or the shared vault (~/shared-vault): find.py, rg or grep over a vault, cat/sed/head of a
-note, the Read tool, agent-vault's vault_search and vault_read. It prints numbers and note names, never what a note or
+in the VM's vault (~/vault) or the shared vault (~/shared-vault): agent-vault's tools and its shell command, find.py, rg
+or grep over a vault, cat/sed/head of a note, the Read tool. It prints numbers and note names, never what a note or
 a person said. Codex sessions are not counted yet, nor the vault-care job's own runs: it reads whole notes to split
 them, which is upkeep and not a look-up. The notes' sizes are read from AGENT_VAULT and AGENT_SHARED_VAULT when they
 are set, the folders agent-vault works on.
@@ -21,7 +21,8 @@ million tokens, PRICE_WRITE for writing to the cache and PRICE_READ for reading 
 
 Counted as waste:
   found nothing    a search that found nothing
-  missed           a search after which the agent opened a note the search had not shown
+  missed           a search that did not show the note the agent then opened, though the note holds most of the words, or
+                   though a second search with like words found it (a note opened by habit is no miss)
   read again       a note read again while its first copy was still in the context, unchanged
   whole long note  of a whole note over 8 KB read at once, everything beyond the 2,000 tokens a passage would take
 
@@ -36,6 +37,7 @@ Every run also keeps the day totals in ~/.local/state/vault-cost/days.json, so t
 """
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import re
@@ -50,17 +52,29 @@ PRICE_WRITE, PRICE_READ = 8, 0.2           # dollars per million tokens: written
 NOTE_MAX, INDEX_MAX, PASSAGE = 8 * 1024, 8 * 1024, 2000
 CARE_RUNS = ("-agent-jobs-vault-care",)     # transcripts of the vault-care job (it runs in ~/agent-jobs/vault-care)
 WASTE_MAX, FIRST_MIN = 0.15, 0.6
+ANSWERS = 0.6                               # a note that holds this share of the searched words is one the search should have shown
 LOOKUPS = ("start", "search", "read")      # what an agent pays to find something; "care" is upkeep, "write" is writing
 FOLDERS = "projects|decisions|how-to|sites|notes|thoughts|agents|archive|log"
 NOTE = re.compile(rf"(?<![\w-])((?:{FOLDERS})/[\w.-]+\.md)")
 VAULT_PATH = re.compile(r"(?:~|\$HOME|/home/[^/\s]+)/(shared-vault|vault)(?=[/\s'\"]|$)")
 VAULT_REF = re.compile(r"(?:~|\$HOME|/home/[^/\s]+)/(?:shared-vault|vault)(?:/[^\s'\"|;&)]*)?")
-FILTERS = {"head", "tail", "grep", "sort", "uniq", "wc", "cut", "tr", "echo", "sed", "awk", "column", "true", "printf", "fold", "cd", "2>&1", "Q"}
+SHELL_TOOL = re.compile(r"(?:^|[\s;&|(/])agent-vault\s+(find|read|list|changes|check|care|log|call|said|cost|help)\b([^\n;&|]*)")
 START_FILES = ("index.md", "README.md", "open.md")
 
 
 def is_closed(text: str) -> bool:
     return any(word in text.lower() for word in CLOSED)
+
+
+def without_filters(command: str) -> str:
+    """The command without the parts that only leave a closed topic out (grep -v WORD, --glob '!*WORD*', ':!*WORD*'):
+    such a look-up does not look into it."""
+    for word in CLOSED:
+        w = re.escape(word)
+        command = re.sub(rf"(?i)\bgrep\s+-\w*v\w*\s+(?:-\w+\s+)*[\"']?{w}[\"']?(?=[\s|;&)\"']|$)"
+                         rf"|(?:--glob[ =]|-g\s+)[\"']?![^\s\"']*{w}[^\s\"']*[\"']?|[\"']?:!?!?[^\s\"']*!?[^\s\"']*{w}[^\s\"']*[\"']?"
+                         rf"|(?:!|-not)\s+-i?(?:name|path)\s+\S*{w}\S*", " ", command)
+    return command
 
 
 def classify(name: str, args: dict):
@@ -75,13 +89,37 @@ def classify(name: str, args: dict):
             return "write", m.group(1), [rest], False
         return ("start" if rest in START_FILES else "read"), m.group(1), [rest], not (args.get("offset") or args.get("limit"))
     if name.startswith("mcp__") and "vault" in name:
-        verb = name.rsplit("__", 1)[-1]
-        kind = {"vault_search": "search", "vault_read": "read", "vault_check": "care"}.get(verb, "write")
-        note = str(args.get("name") or args.get("path") or "")
-        return kind, "vault", [note] if note else [], kind == "read"
+        return classify_tool(name.rsplit("__", 1)[-1], args)
     if name == "Bash":
         return classify_shell(str(args.get("command", "")))
     return None
+
+
+def classify_tool(verb: str, args: dict):
+    """One of agent-vault's tools, called over MCP or with 'agent-vault call'."""
+    kind = {"vault_search": "search", "vault_read": "read", "vault_check": "care"}.get(verb, "write")
+    note = str(args.get("path") or args.get("note") or "")
+    vault = "shared-vault" if note.startswith("shared:") or args.get("vault") == "shared" else "vault"
+    note = note.removeprefix("shared:")
+    return kind, vault, [note] if note else [], kind == "read" and not (args.get("start") or args.get("lines"))
+
+
+def classify_command(cmd: str):
+    """agent-vault find, read, … in the shell."""
+    verb, rest = SHELL_TOOL.search(cmd).groups()
+    if verb == "call":
+        tool, _, given = rest.strip().partition(" ")
+        try:
+            args = json.loads(given.strip().strip("'"))
+        except ValueError:
+            args = {}
+        return classify_tool(tool, args if isinstance(args, dict) else {})
+    kind = {"find": "search", "list": "search", "read": "read", "changes": "start", "check": "care", "care": "care", "log": "write"}.get(verb)
+    if kind is None:
+        return None                         # said, cost, help: they do not look into the notes
+    notes = [n for n in NOTE.findall(rest) if not is_closed(n)] if kind == "read" else []
+    whole = kind == "read" and not re.search(r"\.md[\"']?\s+\d", rest)
+    return kind, "shared-vault" if kind == "read" and "shared:" in rest else "vault", notes, whole
 
 
 def masked(cmd: str):
@@ -95,6 +133,8 @@ def masked(cmd: str):
 
 
 def classify_shell(cmd: str):
+    if SHELL_TOOL.search(cmd):
+        return classify_command(cmd)
     refs = VAULT_REF.findall(cmd)
     in_vault = re.search(r"\bcd\s+(~|\$HOME|/home/[^/\s]+)/(shared-)?vault\b", cmd)
     if not refs and not in_vault:
@@ -133,8 +173,44 @@ def classify_shell(cmd: str):
 def search_words(name: str, args: dict) -> str:
     if name.startswith("mcp__"):
         return str(args.get("query", ""))
-    m = re.search(r"python3?(?:\s+-\w+)*\s+\S*find\.py\s+((?:(?!--|\d?>)[^|;&\n<>])+)", str(args.get("command", "")))
+    m = re.search(r"(?:python3?(?:\s+-\w+)*\s+\S*find\.py|(?:^|[\s;&|(/])agent-vault\s+find)\s+((?:(?!--|\d?>)[^|;&\n<>])+)", str(args.get("command", "")))
     return m.group(1).strip().strip("'\"")[:80] if m else ""
+
+
+def judge(read: dict, turn: list, vault: Path | None) -> None:
+    """Did the searches before this read show the note? Gives the read its rank in the last one, and marks the searches that
+    missed it. Only searches since the last read count, and none that was sent together with this read."""
+    note, searches = read["notes"][0], []
+    for call in reversed([c for c in turn if c["answer"] != read["answer"]]):
+        if call["kind"] == "read":
+            break
+        if call["kind"] == "search" and not call["closed"]:
+            searches.insert(0, call)
+    if not searches:
+        return
+    if note in searches[-1]["found"]:
+        read["rank"] = searches[-1]["found"].index(note) + 1
+    words = load("agent_vault").words_of
+    try:
+        holds = set(words(note.replace("/", " ").replace("-", " ") + " " + (vault / note).read_text(errors="replace")))
+    except (OSError, TypeError):
+        holds = set()
+    last = set(words(searches[-1]["words"]))
+    for search in searches:
+        asked = set(words(search["words"]))
+        # A note opened by habit, or known from elsewhere, holds few of the words: then the search did not miss it.
+        if asked and not search["why"] and note not in search["found"] and (
+                len(asked & holds) >= ANSWERS * len(asked) or ("rank" in read and len(asked & last) * 2 >= len(asked))):
+            search.update(why="missed", wanted=note, wanted_in=read["vault"])
+
+
+def load(name: str):
+    """Another file of this tool (python3 -I does not look in this folder by itself)."""
+    if name not in sys.modules:
+        spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name(f"{name}.py"))
+        sys.modules[name] = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(sys.modules[name])
+    return sys.modules[name]
 
 
 def text_of(content) -> str:
@@ -177,7 +253,7 @@ def scan(days: int, root: Path, vaults: dict, now: datetime | None = None):
                 if entry.get("type") == "assistant" and said.get("usage"):
                     for block in said.get("content") or []:
                         if isinstance(block, dict) and block.get("type") == "tool_use":
-                            uses[block.get("id")] = (block.get("name", ""), block.get("input") or {})
+                            uses[block.get("id")] = (block.get("name", ""), block.get("input") or {}, said.get("id"))
                     if last and last[0] == said.get("id"):
                         continue                       # one answer stands on several lines
                     u = said["usage"]
@@ -201,7 +277,7 @@ def scan(days: int, root: Path, vaults: dict, now: datetime | None = None):
                             turn, clean = [], False
                         continue
                     use_id = block.get("tool_use_id")
-                    name, args = uses.get(use_id, ("", {}))
+                    name, args, answer = uses.get(use_id, ("", {}, None))
                     got = classify(name, args)
                     out = text_of(block.get("content"))
                     day = local_day(entry.get("timestamp"))
@@ -210,10 +286,10 @@ def scan(days: int, root: Path, vaults: dict, now: datetime | None = None):
                         continue
                     seen.add(use_id)                   # a forked agent's transcript repeats its parent's results
                     kind, vault, notes, whole = got
-                    closed = is_closed(json.dumps(args, ensure_ascii=False))
+                    closed = any(is_closed(without_filters(str(value))) for value in args.values())
                     call = {"day": day, "kind": kind, "vault": vault, "chars": len(out), "closed": closed,
                             "notes": [] if closed else [n for n in notes if not is_closed(n)],
-                            "agent": file.name.startswith("agent-"), "kept_for": 0, "why": ""}
+                            "agent": file.name.startswith("agent-"), "kept_for": 0, "why": "", "answer": answer}
                     if kind == "search":
                         call["found"] = [] if closed else list(dict.fromkeys(n for n in NOTE.findall(out) if not is_closed(n)))
                         call["words"] = "" if closed else search_words(name, args)
@@ -228,13 +304,7 @@ def scan(days: int, root: Path, vaults: dict, now: datetime | None = None):
                         for n in call["notes"]:
                             in_context.pop(n, None)
                     if kind == "read" and not call["why"] and call["notes"]:
-                        searches = [c for c in turn if c["kind"] == "search" and c.get("found") is not None and not c["closed"]]
-                        if searches:
-                            found = searches[-1]["found"]
-                            if call["notes"][0] in found:
-                                call["rank"] = found.index(call["notes"][0]) + 1
-                            elif searches[-1]["why"] == "":
-                                searches[-1]["why"] = "missed"
+                        judge(call, turn, vaults.get(vault))
                     if whole and call["notes"]:
                         try:
                             call["long"] = (vaults[vault] / call["notes"][0]).stat().st_size > NOTE_MAX

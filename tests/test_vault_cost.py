@@ -83,7 +83,25 @@ class VaultCostTests(unittest.TestCase):
         self.assertEqual(vault_cost.classify("Read", {"file_path": "/home/u/vault/projects/a.md", "limit": 20})[3], False)
         self.assertEqual(vault_cost.classify("mcp__agent-vault__vault_search", {"query": "x"})[0], "search")
 
+    def test_the_vault_tool_is_counted_over_mcp_and_in_the_shell(self):
+        c, m = vault_cost.classify_shell, vault_cost.classify
+        self.assertEqual(c('agent-vault find "how do I log in" | head -40')[:2], ("search", "vault"))
+        self.assertEqual(c("~/.local/bin/agent-vault read shared:how-to/x.md"), ("read", "shared-vault", ["how-to/x.md"], True))
+        self.assertEqual(c("agent-vault read projects/a.md 40 20"), ("read", "vault", ["projects/a.md"], False))
+        self.assertEqual(c("agent-vault changes")[0], "start")
+        self.assertEqual(c("agent-vault log 'did x'")[0], "write")
+        self.assertEqual(c("""agent-vault call vault_read '{"path": "sites/long.md", "start": 5}'"""), ("read", "vault", ["sites/long.md"], False))
+        self.assertIsNone(c("agent-vault said --days 2"))
+        self.assertIsNone(c("agent-vault-cost --days 7"))
+        self.assertIsNone(c("ls tools/agent-vault"))
+        self.assertEqual(m("mcp__agent-vault__vault_read", {"path": "sites/long.md"}), ("read", "vault", ["sites/long.md"], True))
+        self.assertEqual(m("mcp__agent-vault__vault_read", {"path": "shared:how-to/x.md", "start": 3, "lines": 9}),
+                         ("read", "shared-vault", ["how-to/x.md"], False))
+        self.assertEqual(m("mcp__agent-vault__vault_edit", {"path": "sites/long.md"})[0], "write")
+        self.assertEqual(vault_cost.search_words("Bash", {"command": 'agent-vault find "log in at x" | head'}), "log in at x")
+
     def test_waste_is_found_and_named(self):
+        (self.vault / "projects/b.md").write_text("The plan for the summer. " * 30)
         t = Transcript(self.root / "-w/one.jsonl")
         t.person("where is the plan?")
         s = t.answer("Bash", {"command": "python3 -I ~/vault/tools/find.py plan"})
@@ -104,6 +122,38 @@ class VaultCostTests(unittest.TestCase):
         self.assertGreater(r["lookups"]["wasted"], 0)
         self.assertIn("TOO LONG: vault/sites/long.md", " ".join(r["too"]))
         self.assertEqual(r["misses"][0][0], "plan")
+
+    def test_a_note_opened_by_habit_or_at_the_same_time_is_no_missed_search(self):
+        (self.vault / "projects/b.md").write_text("How the boat is painted: two coats, then varnish.")
+        find = "agent-vault find "
+        def searches(*steps):
+            """The searches of one chat, given as (command or note, text of the answer); a list is sent as one answer."""
+            t = Transcript(self.root / "-w/miss.jsonl")
+            t.person("go")
+            for step in steps:
+                batch = step if isinstance(step, list) else [step]
+                ids = []
+                for what, _ in batch:
+                    ids.append(t.answer(*(("Bash", {"command": what}) if what.startswith(find) else ("Read", {"file_path": f"/home/u/vault/{what}"})), grew=300))
+                for line in t.lines[-len(batch):]:                # one answer with several calls stands on several lines
+                    line["message"]["id"] = f"m{ids[0]}"
+                for use, (_, out) in zip(ids, batch):
+                    t.result(use, out)
+            t.answer(grew=300)
+            t.save()
+            return [(c["why"], c.get("wanted")) for c in self.run_scan()[0] if c["kind"] == "search"]
+
+        other, boat = "projects/a.md:1  (A)\nsomething", "x" * 500
+        self.assertEqual(searches((find + "paint the boat", other), ("projects/b.md", boat)), [("missed", "projects/b.md")])
+        self.assertEqual(searches((find + "salary of a teacher", other), ("projects/b.md", boat)), [("", None)], "opened by habit")
+        self.assertEqual(searches([(find + "paint the boat", other), ("projects/b.md", boat)]), [("", None)], "asked for together")
+        self.assertEqual(searches((find + "paint the boat", "projects/a.md:1  (A)\nx"), ("projects/a.md", boat), ("projects/b.md", boat)),
+                         [("", None)], "it found one note, the second was read for another reason")
+        shown = "projects/b.md:1  (B)\nthe boat"
+        self.assertEqual(searches((find + "lacquer for the boat", other), (find + "varnish for the boat", shown), ("projects/b.md", boat)),
+                         [("missed", "projects/b.md"), ("", None)], "a second search with like words had to find it")
+        self.assertEqual(searches((find + "teacher salary", other), (find + "varnish for the boat", shown), ("projects/b.md", boat)),
+                         [("", None), ("", None)], "two questions, not one asked twice")
 
     def test_an_opened_note_gets_its_rank_and_a_compaction_ends_the_keeping(self):
         t = Transcript(self.root / "-w/two.jsonl")
@@ -148,6 +198,20 @@ class VaultCostTests(unittest.TestCase):
         self.assertEqual(r["closed_calls"], 2)
         text = vault_cost.report(r, misses=True) + json.dumps(r)
         self.assertNotIn("secretword", text)
+
+    def test_a_filter_that_leaves_the_closed_topic_out_is_no_look_into_it(self):
+        for command, closed in (("cat ~/vault/projects/a.md | grep -vi secretword", False), ("rg plan ~/vault --glob '!*secretword*'", False),
+                                ("git -C ~/vault diff -- . ':!*secretword*'", False), ("find ~/vault -not -name '*secretword*'", False),
+                                ("grep -i secretword ~/vault/projects/a.md", True), ("cat ~/vault/notes/secretword-plan.md | grep -v secretword", True),
+                                ("rg 'plan|secretword' ~/vault", True)):
+            self.assertEqual(vault_cost.is_closed(vault_cost.without_filters(command)), closed, command)
+        t = Transcript(self.root / "-w/filter.jsonl")
+        r = t.answer("Bash", {"command": "cat ~/vault/projects/a.md | grep -vi secretword"})
+        t.result(r, "a" * 900)
+        t.answer(grew=400)
+        t.save()
+        calls, _ = self.run_scan()
+        self.assertEqual((calls[0]["closed"], calls[0]["notes"]), (False, ["projects/a.md"]))
 
     def test_a_forked_agent_does_not_count_its_parents_results_twice(self):
         for name in ("-w/parent.jsonl", "-w/parent/subagents/agent-fork.jsonl"):
