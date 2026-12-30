@@ -400,6 +400,14 @@ class VaultToolTests(unittest.TestCase):
         self.ok("vault_edit", path="projects/boat-building.md", old="Paint it.", new="Painted.")
         self.assertIn("updated: 2026-12-18", (self.root / "projects/boat-building.md").read_text())
 
+    def test_the_link_to_a_part_stays_in_the_note_when_the_section_above_it_goes_too(self):
+        self.ok("vault_write", path="notes/t.md", summary="T.", body="# T\n\nTop.\n\n## One\n\n1\n\n## Two\n\n2\n\n## Three\n\n3")
+        self.ok("vault_move", path="notes/t.md", headings="Two", to="notes/two.md", summary="Second.")
+        self.ok("vault_move", path="notes/t.md", headings="One", to="notes/one.md", summary="First.")
+        self.assertEqual((self.root / "notes/t.md").read_text().split("---\n\n")[1],
+                         "# T\n\nTop.\n\nMore in [[notes/one]]: First.\n\nMore in [[notes/two]]: Second.\n\n## Three\n\n3\n")
+        self.assertTrue((self.root / "notes/one.md").read_text().endswith("---\n\n## One\n\n1\n"))
+
     def test_a_move_that_would_tear_or_empty_a_note_is_refused(self):
         self.ok("vault_write", path="notes/tide.md", summary="The tide.", body="# Tide\n\nIt turns.\n\n## Times\n\n| day | time |\n|---|---|\n| Mo | 6 |\n| Tu | 7 |\n\n## Code\n\n```\nrun\n## no heading\n```")
         (self.root / ".closed-topics").write_text("secretword\n")

@@ -314,6 +314,15 @@ def section(rows: list[str], heading: str, rel: str, closed=()) -> tuple[int, in
     return found[0], below(titles, found[0], rows)
 
 
+def own_rows(rows: list[str], first: int, end: int) -> range:
+    """The rows of a section without the links at its end that vault_move has left there: they stand for parts that followed it, so
+    they stay in the note when the section goes."""
+    last = end
+    while last > first + 1 and (not rows[last - 1].strip() or rows[last - 1].startswith("More in [[")):
+        last -= 1
+    return range(first, last if last > first + 1 and any(row.strip() for row in rows[last:end]) else end)
+
+
 def open_rows(text: str, closed) -> list[str]:
     """The rows of a note as they may be shown: without a line that names a closed topic, and without the section under a
     heading that does. The others keep their numbers."""
@@ -741,7 +750,7 @@ class Vault:
         rows, above = body.rstrip("\n").split("\n"), before.count("\n", 0, len(before) - len(body))
         if headings:
             headings = [headings] if isinstance(headings, str) else headings
-            taken = sorted({i for heading in headings for i in range(*section(rows, heading, rel, words))})
+            taken = sorted({i for heading in headings for i in own_rows(rows, *section(rows, heading, rel, words))})
         elif start and lines:
             taken = [i for i in range(int(start) - 1 - above, int(start) - 1 - above + int(lines)) if 0 <= i < len(rows)]
         else:
