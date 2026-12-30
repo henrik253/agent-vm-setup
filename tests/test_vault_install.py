@@ -32,8 +32,8 @@ class ReleaseTests(unittest.TestCase):
         (self.home / ".local/bin/agent-mail-mcp").chmod(0o755)
         self.env = {"HOME": str(self.home), "USER": "someone", "PATH": f"{self.home}/.local/bin:{fakes}:{os.environ['PATH']}"}
 
-    def release(self):
-        done = subprocess.run(["bash", "-c", "source ./setup-agent-vm.sh; setup_jobs"], cwd=ROOT, env=self.env, capture_output=True, text=True, timeout=120)
+    def release(self, **more):
+        done = subprocess.run(["bash", "-c", "source ./setup-agent-vm.sh; setup_jobs"], cwd=ROOT, env={**self.env, **more}, capture_output=True, text=True, timeout=120)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         return done.stdout
 
@@ -45,15 +45,32 @@ class ReleaseTests(unittest.TestCase):
         self.assertIn("agent-vault find WORDS", self.run_here("agent-vault").stdout)
         self.assertRegex(self.run_here("agent-vault-mcp", "--version").stdout, r"^\d+\.\d+\.\d+$")
         self.assertIn("No vault look-ups", self.run_here("agent-vault-cost").stdout)
-        for part in ("start", "changes", "care", "said"):
+        for part in ("start", "changes", "tidy", "said"):
             self.assertNotIn("No such file", self.run_here("agent-vault", part, "--help").stderr, part)
-        job = json.loads((self.home / ".config/agent-jobs/vault-care.json").read_text())
+        job = json.loads((self.home / ".config/agent-jobs/vault-tidy.json").read_text())
         for command in job["commands"]:
             self.assertTrue(command == "agent-db" or shutil.which(command, path=self.env["PATH"]), command)
-        self.assertIn("enable --now agent-job-vault-care.timer", (self.home / "asked").read_text())
+        self.assertIn("enable --now agent-job-vault-tidy.timer", (self.home / "asked").read_text())
         self.assertNotIn("sudo", (self.home / "asked").read_text())
         self.assertFalse((self.home / ".claude/CLAUDE.md").exists(), "no vault here, so no rules about one")
         self.assertFalse((self.home / ".claude/settings.json").exists(), "and nothing to show when a session starts")
+
+    def test_the_jobs_a_vm_has_chosen_stay_through_later_releases(self):
+        jobs = lambda: sorted(file.stem for file in (self.home / ".config/agent-jobs").glob("*.json"))  # noqa: E731
+        units = self.home / ".config/systemd/user"
+        units.mkdir(parents=True)
+        (units / "agent-job-vault-tidy.timer").write_text("[Timer]\nOnCalendar=Sun *-*-* 04:00:00\n")      # as an earlier version left it
+        (self.home / ".config/agent-jobs").mkdir(parents=True)
+        (self.home / ".config/agent-jobs/enabled").write_text("vault-tidy ")
+        self.release()
+        self.assertIn("OnCalendar=*-*-* 03:20:00", (units / "agent-job-vault-tidy.timer").read_text(), "the updater of a VM restarts the timers it knew before")
+        for chosen in ({"AGENT_JOBS": "inbox-check db-backup"}, {}, {}):
+            self.assertNotIn("Removed", self.release(**chosen))
+            self.assertEqual(jobs(), ["db-backup", "inbox-check", "vault-tidy"])
+        self.assertIn("Removed the job db-backup", self.release(AGENT_JOBS=""))
+        self.release()
+        self.assertEqual(jobs(), ["vault-tidy"])
+        self.assertEqual([file.name for file in (self.home / ".local/bin").glob("agent-job*")], ["agent-job"])
 
     def test_the_agents_rules_come_with_it_where_the_vault_and_the_login_are(self):
         subprocess.run(["git", "init", "-q", str(self.home / "vault")], check=True)

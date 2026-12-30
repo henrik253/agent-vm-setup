@@ -64,8 +64,8 @@
       "kind": "mcp",
       "scope": "agents",
       "command": "agent-vault-mcp",
-      "summary": "This VM's own memory, an Obsidian vault in ~/vault, and the shared vault of all VMs in ~/shared-vault: vault_search finds the passage that answers a question in both and names the words that no passage holds, vault_read (of a long note the top and what the rest is about), vault_edit (part of a note), vault_write (a whole one), vault_move (sections to another note, word for word), vault_index, vault_log, vault_archive and vault_check.",
-      "access": "Reads and writes Markdown notes inside ~/vault and ~/shared-vault and nothing outside them. Never deletes: old notes go to archive/, and git keeps every version. Replaces a note only as this session has read it. Refuses text shaped like a password or token, topics the person has closed (.closed-topics) and notes that are kept as they are (.keep-as-is).",
+      "summary": "This VM's own memory, an Obsidian vault in ~/vault, and the shared vault of all VMs in ~/shared-vault: vault_search finds the passage that answers a question in both and names the words that stand in no note, vault_read (of a long note the top and what the rest is about), vault_edit (part of a note), vault_write (a whole one), vault_move (sections to another note, word for word), vault_index, vault_log, vault_archive and vault_check.",
+      "access": "Reads and writes Markdown notes inside ~/vault and ~/shared-vault and nothing outside them. Never deletes: old notes go to archive/, and git keeps every version. Replaces a note only as this session has read it. One session at a time; text somebody had not committed gets a commit of its own first. Refuses text shaped like a password or token, topics the person has closed (.closed-topics, in either vault) and notes that are kept as they are (.keep-as-is), and from the nightly job every line, command or address that is new.",
       "agents": [
         "claude-code",
         "codex"
@@ -78,13 +78,13 @@
       "kind": "command",
       "scope": "agents",
       "command": "agent-vault",
-      "summary": "The same memory in the shell, for helper agents and scripts: agent-vault find WORDS, read, list, check, log, and any tool of agent-vault with call. Also agent-vault start (how things stand; Claude Code shows it when a session starts), agent-vault changes (what the person changed in the notes), agent-vault said (what was said in this VM's chats) and agent-vault care (what the nightly job has to do, and the check of what it did).",
-      "access": "As agent-vault; besides, start, changes and care bring the vaults up to date with GitHub, start reads the last entries of the shared worklog and is a start hook in ~/.claude/settings.json, and said reads this VM's Claude Code session files, prints only what the person and the agent wrote, and keeps that in ~/.local/state/agent-vault/said (this user only, without lines that give a password), since Claude Code deletes its files after 30 days. care reads the worklog and the closed tasks, takes back a night's changes that lost text (git revert), adds an entry to the worklog, and copies Claude Code's own memory files into the vault's repo.",
+      "summary": "The same memory in the shell, for helper agents and scripts: agent-vault find WORDS, read, list, check, log, and any tool of agent-vault with call. Also agent-vault start (how things stand; Claude Code shows it when a session starts), agent-vault changes (what the person changed in the notes), agent-vault said (what was said in this VM's chats) and agent-vault tidy (what the nightly job has to do, and the check of what it did).",
+      "access": "As agent-vault; besides, start, changes and tidy bring the vaults up to date with GitHub, start reads the last entries of the shared worklog and is a start hook in ~/.claude/settings.json, and said reads this VM's Claude Code session files, prints only what the person and the agent wrote, and keeps that in ~/.local/state/agent-vault/said (this user only, without lines that give a password), since Claude Code deletes its files after 30 days. tidy reads the worklog and the closed tasks, takes back a night's changes that lost text (git revert), adds an entry to the worklog after each run and one a week on what the look-ups cost, and copies Claude Code's own memory files into the vault's repo.",
       "agents": [
         "claude-code",
         "codex"
       ],
-      "source": "tools/agent-vault/agent_vault.py, vault_start.py, vault_changes.py, vault_said.py and vault_care.py in this repo"
+      "source": "tools/agent-vault/agent_vault.py, vault_start.py, vault_changes.py, vault_said.py and vault_tidy.py in this repo"
     },
     {
       "name": "agent-vault-cost",
@@ -92,7 +92,7 @@
       "kind": "command",
       "scope": "agents",
       "command": "agent-vault-cost",
-      "summary": "What looking things up in ~/vault and ~/shared-vault cost in the last days: tokens and units per kind of look-up, the waste (searches that found nothing or missed, notes read twice, long notes read whole), the costliest notes, notes nobody looked at, and the size limits that are broken.",
+      "summary": "What looking things up in ~/vault and ~/shared-vault cost in the last days: tokens and units per kind of look-up, the waste (searches that found nothing or missed, notes read twice, long notes read whole), the costliest notes, and notes nobody looked at.",
       "access": "Reads the Claude Code transcripts of this VM and the vaults' file sizes; prints numbers and note names, never what a note or a person said. Writes only its day totals to ~/.local/state/vault-cost/.",
       "agents": [
         "claude-code",

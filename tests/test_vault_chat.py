@@ -135,10 +135,10 @@ class ChangesTests(unittest.TestCase):
         text = run()
         self.assertNotIn("The person has written", text, "it can be an agent that forgot")
         self.assertIn("Changed in ~/vault without a commit, by an agent that forgot or by the person in Obsidian: projects/boat.md, projects/old.md. `agent-vault changes` shows it", text)
-        state = home / ".local/state/vault-care/state.json"
+        state = home / ".local/state/vault-tidy/state.json"
         state.parent.mkdir(parents=True)
         today, before = f"{datetime.now():%Y-%m-%d}", f"{datetime.now() - timedelta(days=5):%Y-%m-%d}"
-        for says, more in (("left 2 things it could not settle: `agent-vault care --last`", {"left": 2}), ("", {"left": 0}), ("", {"left": 2, "ran": before}),
+        for says, more in (("left 2 things it could not settle: `agent-vault tidy --last`", {"left": 2}), ("", {"left": 0}), ("", {"left": 2, "ran": before}),
                            ("went wrong 2 times in a row", {"failed": 2}), (f"has not run since {before}", {"left": 2, "looked": before})):
             state.write_text(json.dumps({"ran": today, "looked": today, **more}))
             line = next((line for line in run().splitlines() if line.startswith("The nightly care")), "")

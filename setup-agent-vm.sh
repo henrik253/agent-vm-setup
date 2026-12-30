@@ -234,6 +234,14 @@ run_check() {
       printf "$fmt" "$name" "not installed yet (comes with its login from the host)"
     fi
   done < <(jq -r '.tools[] | [.name, .kind, .scope, .command] | @tsv' "$TOOLS_REGISTRY" 2>/dev/null)
+  if [[ -x $HOME/.local/bin/agent-vault ]] && ! "$HOME/.local/bin/agent-vault" help 2>/dev/null | grep -q "agent-vault find"; then
+    printf "$fmt" "agent-vault" "${c_red}an old version (run ./setup-agent-vm.sh --memory)${c_off}"
+  fi
+  if jq -e '[.hooks.SessionStart[]?.hooks[]?.command // ""] | any(contains("agent-vault"))' "$HOME/.claude/settings.json" >/dev/null 2>&1; then
+    printf "$fmt" "start page" "${c_green}shown when a Claude Code session starts${c_off}"
+  else
+    printf "$fmt" "start page" "not shown when a session starts (agent-vault start --install)"
+  fi
   if [[ -s $HOME/.config/agent-mail/account.env ]]; then
     printf "$fmt" "mail account" "${c_green}installed${c_off}"
   else
@@ -244,7 +252,9 @@ run_check() {
   local jobs; jobs=$(enabled_jobs)
   [[ -n $jobs ]] || printf "$fmt" "jobs" "none in this VM (AGENT_JOBS=\"NAME ...\" ./setup-agent-vm.sh)"
   for name in $jobs; do
-    if [[ $(systemctl --user is-active "agent-job-$name.timer" 2>/dev/null || true) == active ]]; then
+    if [[ ! -s $JOBS_CONF/$name.json ]]; then
+      printf "$fmt" "$name" "${c_red}NOT FOUND ($JOBS_CONF/$name.json; run this script again)${c_off}"
+    elif [[ $(systemctl --user is-active "agent-job-$name.timer" 2>/dev/null || true) == active ]]; then
       printf "$fmt" "$name" "${c_green}scheduled, next run $(systemctl --user show "agent-job-$name.timer" -p NextElapseUSecRealtime --value 2>/dev/null)${c_off}"
     else
       printf "$fmt" "$name" "${c_red}timer not active (systemctl --user status agent-job-$name.timer)${c_off}"
@@ -760,7 +770,7 @@ EOF
 }
 
 # agent-vault: this VM's own memory (~/vault, an Obsidian vault) and the shared one of all VMs, for
-# Claude Code, Codex and the vault-care job. The vault itself comes from the host:
+# Claude Code, Codex and the vault-tidy job. The vault itself comes from the host:
 # scripts/enroll-vm-vault.sh.
 setup_vault_tool() {
   step "Memory tool for Claude Code and Codex (agent-vault)"
@@ -776,7 +786,7 @@ setup_vault_tool() {
 install_vault_tool() {
   local lib="$HOME/.local/lib/agent-tools" bin="$HOME/.local/bin" part
   install -d -m 0755 "$lib" "$bin"
-  for part in agent_vault vault_start vault_changes vault_said vault_cost vault_care; do
+  for part in agent_vault vault_start vault_changes vault_said vault_cost vault_tidy; do
     install -m 0644 "$REPO_DIR/tools/agent-vault/$part.py" "$lib/$part.py"
   done
   cat >"$bin/agent-vault-mcp" <<EOF
@@ -842,7 +852,8 @@ enabled_jobs() {
 # ordinary session in ~/agent-jobs/NAME, so the monitor shows it like any other.
 setup_jobs() {
   step "Scheduled jobs (jobs/registry.json)"
-  local units="$HOME/.config/systemd/user" jobs name
+  local units="$HOME/.config/systemd/user" jobs name chosen
+  chosen=$(chosen_jobs)
   jobs=$(enabled_jobs)
   install -d -m 0700 "$JOBS_CONF"
   install -d -m 0755 "$units" "$HOME/agent-jobs"
@@ -850,11 +861,12 @@ setup_jobs() {
     jq -e --arg n "$name" '.jobs[] | select(.name == $n)' "$JOBS_REGISTRY" >/dev/null \
       || die "AGENT_JOBS: there is no job '$name' in jobs/registry.json"
   done
-  chosen_jobs >"$JOBS_CONF/enabled"
+  echo "$chosen" >"$JOBS_CONF/enabled"      # read above: a command that writes this file cannot read it any more
   install_vault_tool
   install_backup_tool
 
-  cat >"$HOME/.local/bin/agent-job" <<'EOF'
+  # Beside the old one first: a job can be running, and its shell still reads that file.
+  cat >"$HOME/.local/bin/agent-job.new" <<'EOF'
 #!/usr/bin/env bash
 # agent-job NAME: one run of a scheduled job, as its systemd timer starts it.
 # Written by setup-agent-vm.sh; the job comes from ~/.config/agent-jobs/NAME.json.
@@ -875,6 +887,8 @@ export NVM_DIR="$HOME/.nvm"
 work="$HOME/agent-jobs/$name"
 mkdir -p "$work"
 cd "$work"
+exec 8>.lock
+flock -n 8 || { echo "agent-job: $name is running already."; exit 0; }
 # A job can name a program that looks for work first (first), so that no agent starts when there is none: it ends with 3
 # then. What it prints is the agent's list of work and stands after the prompt. If it breaks, the job fails, and the
 # monitor shows it. A job without a prompt is that program alone. The program in after has the last word: it gets the
@@ -892,17 +906,19 @@ if [[ -n $first ]]; then
     exit 0
   fi
   [[ -n $prompt && $code == 0 ]] || { echo "$found"; exit "$code"; }
+  [[ -n $found ]] || { echo "agent-job: '$first' printed no work, so no agent started." >&2; exit 1; }
   found=$(printf '\n\nWhat "%s" found just now:\n\n%s' "$first" "$found")
 fi
 [[ $(jq -r .agent "$job") == claude-code ]] || { echo "agent-job: only claude-code jobs can run yet" >&2; exit 2; }
 # Only the job's tools: its MCP servers and nothing else (of a server named in calls only those tools), its commands
 # through Bash and no other command, no other built-in tool. Anything else is refused, not asked about. Commits a
-# server makes carry the job's name. max_units ends a run that costs more, in dollars at list price.
+# server makes carry the job's name. max_units ends a run that costs more, in dollars at list price, and timeout one
+# that takes too long, three minutes before systemd ends the job: the program in after has to check it all the same.
 mcp=$(jq -c --arg n "$name" '{mcpServers: (.mcp | with_entries(.value = {type: "stdio", command: .value, env: {GIT_AUTHOR_NAME: $n}}))}' "$job")
 allowed=$(jq -r '. as $job | [(.mcp | keys[] as $t | "mcp__" + $t + ($job.calls[$t] | if . then "__" + .[] else "" end)),
   (.commands[] | "Bash(" + . + " *)")] | join(",")' "$job")
 builtin=$(jq -r 'if (.commands | length) > 0 then "Bash" else "" end' "$job")
-run=(claude -p --strict-mcp-config --mcp-config "$mcp" --tools "$builtin" --allowedTools "$allowed" --permission-mode dontAsk
+run=(timeout -k 20 "$(jq -r '[(.timeout_minutes // 15) * 60 - 180, 60] | max' "$job")" claude -p --strict-mcp-config --mcp-config "$mcp" --tools "$builtin" --allowedTools "$allowed" --permission-mode dontAsk
   --max-budget-usd "$(jq -r '.max_units // 5' "$job")" --output-format)
 if [[ -n $after ]]; then
   read -ra words <<<"$after"
@@ -911,7 +927,8 @@ else
   printf '%s%s\n' "$prompt" "$found" | exec "${run[@]}" text
 fi
 EOF
-  chmod 755 "$HOME/.local/bin/agent-job"
+  chmod 755 "$HOME/.local/bin/agent-job.new"
+  mv "$HOME/.local/bin/agent-job.new" "$HOME/.local/bin/agent-job"
 
   # Remove the jobs this VM no longer runs.
   local unit old

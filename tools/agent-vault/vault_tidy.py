@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""agent-vault care: the nightly care of the memory. A program finds the work, an agent gets the list and does that and nothing
+"""agent-vault tidy: the nightly care of the memory. A program finds the work, an agent gets the list and does that and nothing
 else, and this program looks at what the agent did. When there is nothing to do, no agent starts.
 
-  agent-vault care              the list as it is now, with how each kind of work is done; it only looks
-  agent-vault care --last       what the last run changed and what it could not settle, which then leaves the start page
-  agent-vault care --restore    on a new machine: Claude Code's own memory, from the copy in the vault
-  agent-vault care --begin      the job vault-care starts with this: the same list, but now it is claimed and remembered
-  agent-vault care --after      and ends with this, the agent's answer on stdin: checks its changes, writes the worklog
+  agent-vault tidy              the list as it is now, with how each kind of work is done; it only looks
+  agent-vault tidy --last       what the last run changed and what it could not settle, which then leaves the start page
+  agent-vault tidy --restore    on a new machine: Claude Code's own memory, from the copy in the vault
+  agent-vault tidy --begin      the job vault-tidy starts with this: the same list, but now it is claimed and remembered
+  agent-vault tidy --after      and ends with this, the agent's answer on stdin: checks its changes, writes the worklog
 
 An agent starts for these two:
   state    what was done on this VM since the last time (worklog, closed tasks), to be compared with the notes: from ten things
@@ -54,9 +54,9 @@ WORTH, WAIT = 10, 3                       # so many entries and closed tasks sta
 # 0.0064 units, a split 0.75 (measured in December 2026). So it pays within four weeks from 29 KB saved a week.
 SPLIT_LEAVES, SPLIT_PAYS = 9.1, 29
 LOST, GAINED = 120, 200                   # words a night may take out of the notes, and add to them (a full one: 19 and 17)
-JOB = "vault-care"                        # also the name its commits carry (the runner sets GIT_AUTHOR_NAME)
+JOB = "vault-tidy"                        # also the name its commits carry (the runner sets GIT_AUTHOR_NAME)
 LEFT_OUT = "(Not copied: something in this file looks like a password, key or token.)\n"
-STATE = Path.home() / ".local/state/vault-care"
+STATE = Path.home() / ".local/state/vault-tidy"
 PROJECTS, MEMORY = Path.home() / ".claude/projects", "assets/claude-memory.json.gz"
 DATABASE = Path.home() / ".local/bin/agent-db"
 
@@ -81,7 +81,7 @@ A note without a header: vault_edit with summary and ask, from its own text. A b
 NEWS = r"""
   const line = (text) => String(text ?? "").replace(/\s+/g, " ").trim();
   // Jobs are left out, above all the mail check: it retells what strangers wrote, and keeps it in the database anyway.
-  const done = db.worklog.find({ ts: { $gt: new Date(process.env.SINCE) }, vm: os.hostname(), project: { $nin: ["vault-care", "vault-cost", "db-backup", "inbox-check"] } });
+  const done = db.worklog.find({ ts: { $gt: new Date(process.env.SINCE) }, vm: os.hostname(), project: { $nin: ["vault-tidy", "vault-cost", "db-backup", "inbox-check"] } });
   const closed = db.tasks.find({ status: { $in: ["done", "dropped"] } });
   print(JSON.stringify({
     entries: done.sort({ ts: 1 }).toArray().map((entry) => ({ ts: entry.ts, project: line(entry.project), summary: line(entry.summary) })),
@@ -371,7 +371,7 @@ def after(vaults: dict, state: dict, answer: str, today: date) -> tuple[bool, st
     state["failed"], state["ran"] = 0 if good else state.get("failed", 0) + counts, today.isoformat()
     state["left"] = len(look) + len(re.findall(r"^\W*not proven:", report, re.I | re.M))
     save(state)
-    summary = ("; ".join(did or ["No note had to change"]) + (f"; {len(look)} to look at (agent-vault care --last)" if look else "")
+    summary = ("; ".join(did or ["No note had to change"]) + (f"; {len(look)} to look at (agent-vault tidy --last)" if look else "")
                + f"; {cost:.2f} units. {one_line(report.split(chr(10) * 2)[0])[:500]}").strip()
     text = "\n\n".join([summary] + [f"{title}:\n" + "\n".join(rows) for title, rows in (
         ("Look at this", [f"- {doubt}" for doubt in look]), ("What git says changed", seen), ("The agent's report", [report or "(none)"])) if rows])
@@ -447,7 +447,7 @@ def restore_memory(vault, projects: Path) -> int:
 
 # ------------------------------------------------------------------ the night
 
-def care(vaults: dict, state: dict, begin: bool, now: datetime) -> int:
+def tidy(vaults: dict, state: dict, begin: bool, now: datetime) -> int:
     cost, own, today = load("vault_cost"), vaults["vault"], now.astimezone().date()
     roots = {name: vault.root for name, vault in vaults.items()}
     cost.CLOSED = own.closed()
@@ -472,11 +472,11 @@ def care(vaults: dict, state: dict, begin: bool, now: datetime) -> int:
             print("GitHub does not take the commits of ~/vault, so there is no care until somebody has joined them: git -C ~/vault pull --rebase.")
             return 3
         if state.get("failed", 0) >= 2 and state["ran"] > (today - timedelta(days=7)).isoformat():
-            print(f"The last {state['failed']} nights went wrong (agent-vault care --last), so no agent starts until a week after {state['ran']}.")
+            print(f"The last {state['failed']} nights went wrong (agent-vault tidy --last), so no agent starts until a week after {state['ran']}.")
             return 3
         vaults = {name: vault for name, vault in vaults.items() if name not in stuck}
 
-    since, week = now - timedelta(days=3), "shared-vault:care:{}-W{:02}".format(*today.isocalendar()[:2])
+    since, week = now - timedelta(days=3), "shared-vault:tidy:{}-W{:02}".format(*today.isocalendar()[:2])
     if state.get("until"):
         since = max(datetime.fromisoformat(state["until"]), now - timedelta(days=7))
     known, listed = news(since, week, own.closed()), state.get("listed", {})
@@ -535,7 +535,7 @@ def main(args: list[str]) -> int:
         good, text = after(vaults, state, sys.stdin.read(), date.today())
         print(text)
         return 0 if good else 1
-    return care(vaults, state, "--begin" in args, datetime.now(timezone.utc))
+    return tidy(vaults, state, "--begin" in args, datetime.now(timezone.utc))
 
 
 if __name__ == "__main__":

@@ -49,7 +49,7 @@ fi
 [[ $(in_repo remote get-url origin) =~ /$name(\.git)?$ ]] || failed "$backup is not the backup's repo, so nothing in it was touched"
 # A run that broke off left files behind; another VM may have made the last backup.
 in_repo checkout --quiet -B main 2>/dev/null || true
-if in_repo rev-parse --quiet --verify HEAD >/dev/null; then in_repo reset --quiet --hard; fi
+if in_repo rev-parse --quiet --verify HEAD >/dev/null; then in_repo reset --quiet --hard || failed "$backup could not be cleaned up"; fi
 in_repo clean --quiet -fd
 if [[ -n $(in_repo ls-remote --heads origin main) ]]; then
   in_repo fetch --quiet --depth 1 origin main && in_repo reset --quiet --hard FETCH_HEAD || failed "the last backup could not be fetched"
@@ -57,7 +57,7 @@ fi
 
 said=$(agent-db --file "$here/dump.js" 2>&1 | tail -n 1) || failed "the export stopped: ${said:0:200}"
 [[ $said == *documents\ in* ]] || failed "the export stopped: ${said:0:200}"
-in_repo add -A
+in_repo add -A 2>/dev/null || failed "git could not store the new state (is the disk full?)"
 if in_repo diff --cached --quiet; then echo "Nothing has changed since the last backup."; exit 3; fi
 changed=$(in_repo diff --cached --shortstat | sed 's/^ *//; s/ insertions\?(+)/ lines new or changed/; s/, [0-9]* deletions\?(-)//')
 in_repo commit --quiet -m "agents, $(date +%F): $said ($changed)" || failed "git could not commit the backup"

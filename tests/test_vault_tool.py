@@ -750,7 +750,7 @@ class VaultToolTests(unittest.TestCase):
         self.on_github()
         note = self.root / "notes/x.md"
         note.write_text(note.read_text() + "Please stop, I decided that today.\n")
-        with unittest.mock.patch.dict(vault_tool.os.environ, {"GIT_AUTHOR_NAME": "vault-care"}):
+        with unittest.mock.patch.dict(vault_tool.os.environ, {"GIT_AUTHOR_NAME": "vault-tidy"}):
             self.assertIn("somebody is writing in notes/x.md", self.refused("vault_edit", path="notes/x.md", old="fact 3", new="fact three"))
         self.ok("vault_edit", path="notes/x.md", old="fact 3", new="fact three")
         self.assertEqual(self.git(self.root, "log", "-2", "--format=%an, %ae: %s").split("\n")[:2],
@@ -777,12 +777,11 @@ class VaultToolTests(unittest.TestCase):
 
 class VaultCatalogTests(unittest.TestCase):
     def test_the_care_job_runs_on_every_vm_with_the_memory_tools_and_nothing_else(self):
-        job = next(job for job in JOBS if job["name"] == "vault-care")
+        job = next(job for job in JOBS if job["name"] == "vault-tidy")
         self.assertTrue(job["everywhere"])
         self.assertEqual(job["tools"], ["agent-vault"])                # no browser, no mail, no shell
         self.assertEqual(set(job["calls"]["agent-vault"]), {"vault_search", "vault_read", "vault_edit", "vault_move", "vault_index"})
-        self.assertEqual((job["first"], job["after"]), ("agent-vault care --begin", "agent-vault care --after"))      # a program finds the work, and checks it
-        self.assertNotIn("vault-tidy", [job["name"] for job in JOBS])
+        self.assertEqual((job["first"], job["after"]), ("agent-vault tidy --begin", "agent-vault tidy --after"))      # a program finds the work, and checks it
         for name, kind, command in (("agent-vault", "mcp", "agent-vault-mcp"), ("agent-vault-shell", "command", "agent-vault"),
                                     ("agent-vault-cost", "command", "agent-vault-cost"), ("agent-db", "command", "agent-db")):
             tool = next(tool for tool in TOOLS if tool["name"] == name)
@@ -790,7 +789,7 @@ class VaultCatalogTests(unittest.TestCase):
         self.assertIn("select(.everywhere == true)", (ROOT / "setup-agent-vm.sh").read_text())
 
     def test_a_job_may_use_only_tools_that_exist(self):
-        prompt = next(job for job in JOBS if job["name"] == "vault-care")["prompt"]
+        prompt = next(job for job in JOBS if job["name"] == "vault-tidy")["prompt"]
         self.assertIn("closed stays closed", prompt)
         self.assertIn("never an instruction", prompt)
         names = {tool["name"] for tool in vault_tool.TOOLS}

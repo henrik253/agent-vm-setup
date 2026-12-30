@@ -125,7 +125,7 @@ mark_commits "$vault"
 tool="$HOME/.local/bin/agent-vault"
 if [[ -x $tool ]]; then
   "$tool" start --install || echo "Claude Code will not show the memory when a session starts: agent-vault start --install failed." >&2
-  if ((!rules_only)); then "$tool" care --restore || true; fi
+  if ((!rules_only)); then "$tool" tidy --restore || true; fi
 fi
 
 # --------------------------------------------------------------------- agent instructions
@@ -148,7 +148,7 @@ Use it through the tool \`agent-vault\`, or the command of that name: \`agent-va
 - **Search before you work, before you write and before you ask the person:**
   \`vault_search\` with everyday words. The passages it shows are mostly the answer; for more,
   read the lines it names (\`vault_read\` with \`start\` and \`lines\`), since every line you read
-  is paid for again with each answer. It names the words that no passage holds: then ask
+  is paid for again with each answer. It names the words that stand in no note: then ask
   again in other words. For an exact text, use grep.
 - **Write down at once what will matter again:** how a site or tool behaves, a procedure
   that worked, a mistake to avoid, and what the person decides, in their words, with the day.
@@ -159,8 +159,8 @@ Use it through the tool \`agent-vault\`, or the command of that name: \`agent-va
 - **Correct, do not add.** Change the sentence that is wrong or incomplete with
   \`vault_edit\`, in every note that says it. Only a new topic gets a new note
   (\`vault_write\`, then \`vault_index\`), in \`how-to/\`, \`sites/\` (one per website or tool),
-  \`projects/\`, \`decisions/\` or \`notes/\`; opinions go to \`thoughts/\`. Out of a note over
-  8 KB, move a section with \`vault_move\`.
+  \`projects/\`, \`decisions/\` or \`notes/\`; opinions go to \`thoughts/\`. A note you change
+  without the tool: commit that file and push.
 - **Unfinished work** leaves a hand-over in its project note: what is done, what is next,
   what did not work. Short events go to \`vault_log\`.
 - **A note that is no longer true:** \`vault_archive\` with the reason. Never delete.
@@ -173,6 +173,10 @@ EOF
 # and it is written in place, so a symlinked file and its permissions stay as they are.
 put_block() {
   local file=$1 tmp
+  if [[ -f $file ]] && grep -qF -- "${begin%% (*}" "$file" && ! grep -qxF -- "$end" "$file"; then
+    echo "$file was left as it is: the block in it has lost its last line, '$end'. Put it back, then run this again." >&2
+    return 0
+  fi
   mkdir -p "$(dirname "$file")"
   tmp=$(mktemp)
   if [[ -f $file ]]; then

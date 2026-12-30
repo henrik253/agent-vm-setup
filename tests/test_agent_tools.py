@@ -277,7 +277,7 @@ class JobRunnerTests(unittest.TestCase):
     """The runner that setup-agent-vm.sh writes, checked on its text."""
 
     def runner(self) -> str:
-        start = SETUP.index("cat >\"$HOME/.local/bin/agent-job\" <<'EOF'")
+        start = SETUP.index("cat >\"$HOME/.local/bin/agent-job.new\" <<'EOF'")
         return SETUP[start:SETUP.index("\nEOF\n", start)]
 
     def test_a_run_gets_only_the_jobs_tools_and_is_never_asked(self):
@@ -300,7 +300,8 @@ class JobRunnerTests(unittest.TestCase):
             (bin_ / "claude").write_text('#!/usr/bin/env bash\ncat >"$HOME/asked.txt"\necho "$@" >"$HOME/how.txt"\necho "it is tidy"\n')
             (bin_ / "agent-look").write_text('#!/usr/bin/env bash\necho "split $1.md"\nexit "$(cat "$HOME/code")"\n')
             (bin_ / "agent-check").write_text('#!/usr/bin/env bash\necho "checked with $1: $(cat)"\nexit 1\n')
-            for name in ("agent-job", "claude", "agent-look", "agent-check"):
+            (bin_ / "timeout").write_text('#!/usr/bin/env bash\necho "$1 $2 $3" >"$HOME/limit.txt"\nshift 3\nexec "$@"\n')
+            for name in ("agent-job", "claude", "agent-look", "agent-check", "timeout"):
                 (bin_ / name).chmod(0o755)
             job = {"name": "tidy", "agent": "claude-code", "prompt": "Tidy up.\nThen stop.", "first": "agent-look long",
                    "mcp": {}, "commands": ["agent-db"]}
@@ -334,6 +335,19 @@ class JobRunnerTests(unittest.TestCase):
             self.assertIn("--allowedTools mcp__agent-mail,mcp__agent-vault__vault_read,mcp__agent-vault__vault_edit --", how())
             self.assertIn("--max-budget-usd 3 --output-format json", how())
             self.assertIn('"agent-vault":{"type":"stdio","command":"/x/vault","env":{"GIT_AUTHOR_NAME":"tidy"}}', how())
+            for minutes, seconds in ((None, 720), (25, 1320), (2, 60)):      # systemd ends the job three minutes later, and then no check would run
+                run(0, timeout_minutes=minutes)
+                self.assertEqual((home / "limit.txt").read_text(), f"-k 20 {seconds}\n")
+            self.assertEqual(run(0, 1, first="true")[1], None, "a program that prints no list and does not say so is broken")
+            lock = subprocess.Popen(["flock", str(home / "agent-jobs/tidy/.lock"), "sleep", "30"])
+            try:
+                while not subprocess.run(["flock", "-n", str(home / "agent-jobs/tidy/.lock"), "true"]).returncode:
+                    pass
+                out, asked = run(0)
+                self.assertEqual((out, asked), ("agent-job: tidy is running already.\n", None))
+            finally:
+                subprocess.run(["pkill", "-P", str(lock.pid)])
+                lock.wait()
 
     def test_a_job_looks_for_its_work_with_a_command_of_the_catalog(self):
         commands = {tool["command"] for tool in TOOLS if tool["kind"] == "command"}

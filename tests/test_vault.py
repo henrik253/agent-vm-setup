@@ -93,7 +93,7 @@ class VaultTest(unittest.TestCase):
         tool.chmod(0o755)
         self.assertEqual(self.run_script().returncode, 0)
         subprocess.run(["bash", str(ENROLL), "--rules", "agent-vm9"], env=self.env, check=True, capture_output=True)
-        self.assertEqual((self.fake / "tool").read_text().splitlines(), ["start --install", "care --restore", "start --install"])
+        self.assertEqual((self.fake / "tool").read_text().splitlines(), ["start --install", "tidy --restore", "start --install"])
 
     def test_the_rules_alone_need_no_github_and_change_nothing_else(self):
         def rules():
@@ -110,6 +110,20 @@ class VaultTest(unittest.TestCase):
         for file in (".claude/CLAUDE.md", ".codex/AGENTS.md", ".gemini/AGENTS.md"):
             self.assertIn("(`agent-vm9`)", (self.home / file).read_text())
         self.assertTrue((self.home / ".claude/CLAUDE.md").read_text().startswith("# Mine\n"))
+
+    def test_a_block_that_lost_its_last_line_takes_nothing_of_the_person_with_it(self):
+        subprocess.run(["git", "init", "-q", "-b", "main", str(self.home / "vault")], env=self.env, check=True)
+        for script in ("enroll-vm-vault.sh", "enroll-vm-db.sh"):
+            def rules():
+                return subprocess.run(["bash", str(ENROLL.with_name(script)), "--rules", "agent-vm9"], env=self.env, capture_output=True, text=True)
+            self.assertEqual(rules().returncode, 0)
+            file, end = self.home / ".claude/CLAUDE.md", next(line for line in ENROLL.with_name(script).read_text().splitlines() if line.startswith("end=")).split("'")[1]
+            torn = file.read_text().replace(end + "\n", "") + "# Mine, below it\n"
+            file.write_text(torn)
+            result = rules()
+            self.assertEqual((result.returncode, file.read_text()), (0, torn))
+            self.assertIn("has lost its last line", result.stderr)
+            file.unlink()
 
     def test_a_new_vm_fetches_the_vault_from_github(self):
         self.assertEqual(self.run_script().returncode, 0)

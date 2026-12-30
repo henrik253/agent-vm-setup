@@ -10,7 +10,7 @@
 It reads the Claude Code transcripts of this VM (~/.claude/projects) and finds every tool call that looks something up
 in the VM's vault (~/vault) or the shared vault (~/shared-vault): agent-vault's tools and its shell command, find.py, rg
 or grep over a vault, cat/sed/head of a note, the Read tool. It prints numbers and note names, never what a note or
-a person said. Codex sessions are not counted yet, nor the vault-care job's own runs: it reads whole notes to split
+a person said. Codex sessions are not counted yet, nor the vault-tidy job's own runs: it reads whole notes to split
 them, which is upkeep and not a look-up. The notes' sizes are read from AGENT_VAULT and AGENT_SHARED_VAULT when they
 are set, the folders agent-vault works on.
 
@@ -26,7 +26,7 @@ Counted as waste:
   read again       a note read again while its first copy was still in the context, unchanged
   whole long note  of a whole note over 8 KB read at once, everything beyond the 2,000 tokens a passage would take
 
-It only shows; the nightly care (vault_care.py) acts on it: it splits the long notes that are read whole so often that
+It only shows; the nightly care (vault_tidy.py) acts on it: it splits the long notes that are read whole so often that
 the split pays, and writes the week's sum into the shared worklog.
 
 A topic the person has closed is counted and never named: one word per line in .closed-topics of either vault. A
@@ -50,14 +50,14 @@ from pathlib import Path
 CLOSED: tuple[str, ...] = ()                # filled by main() from the vault's .closed-topics
 PRICE_WRITE, PRICE_READ = 8, 0.2           # dollars per million tokens: written to the cache (1 h), read from it
 NOTE_MAX, PASSAGE = 8 * 1024, 2000
-CARE_RUNS = ("-agent-jobs-vault-care",)     # transcripts of the vault-care job (it runs in ~/agent-jobs/vault-care)
+CARE_RUNS = ("-agent-jobs-vault-tidy",)     # transcripts of the vault-tidy job (it runs in ~/agent-jobs/vault-tidy)
 ANSWERS = 0.6                               # a note that holds this share of the searched words is one the search should have shown
 LOOKUPS = ("start", "search", "read")      # what an agent pays to find something; "care" is upkeep, "write" is writing
 FOLDERS = "projects|decisions|how-to|sites|notes|thoughts|agents|archive|log"
 NOTE = re.compile(rf"(?<![\w-])((?:{FOLDERS})/[\w.-]+\.md)")
 VAULT_PATH = re.compile(r"(?:~|\$HOME|/home/[^/\s]+)/(shared-vault|vault)(?=[/\s'\"]|$)")
 VAULT_REF = re.compile(r"(?:~|\$HOME|/home/[^/\s]+)/(?:shared-vault|vault)(?:/[^\s'\"|;&)]*)?")
-SHELL_TOOL = re.compile(r"(?:^|[\s;&|(/])agent-vault\s+(find|read|list|changes|check|care|log|call|said|cost|help)\b([^\n;&|]*)")
+SHELL_TOOL = re.compile(r"(?:^|[\s;&|(/])agent-vault\s+(find|read|list|changes|check|tidy|log|call|said|cost|help)\b([^\n;&|]*)")
 START_FILES = ("index.md", "README.md", "open.md")
 
 
@@ -113,7 +113,7 @@ def classify_command(cmd: str):
         except ValueError:
             args = {}
         return classify_tool(tool, args if isinstance(args, dict) else {})
-    kind = {"find": "search", "list": "search", "read": "read", "changes": "start", "check": "care", "care": "care", "log": "write"}.get(verb)
+    kind = {"find": "search", "list": "search", "read": "read", "changes": "start", "check": "care", "tidy": "care", "log": "write"}.get(verb)
     if kind is None:
         return None                         # said, cost, help: they do not look into the notes
     notes = [n for n in NOTE.findall(rest) if not is_closed(n)] if kind == "read" else []

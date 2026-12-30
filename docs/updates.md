@@ -52,7 +52,9 @@ Open Updates on the dashboard. Pause takes effect on the next check. Retry clear
 a failed release and resumes updates. Rollback selects the previous successful
 managed release and pauses future updates. The initial host deployment falls back
 to the original working directory on a failed health check. A failed VM install
-restores backed-up files and restarts services. Inspect the coordinator journal
+restores backed-up files and restarts services. Do not roll a VM
+back past the release that brought `agent-vault start`: the memory tool before it does not
+fit the rules and the start hook that later releases have written. Inspect the coordinator journal
 if recovery fails or SSH disconnects midway. Cached releases remain under
 ~/.local/state/agent-updates. Preserve current and previous releases.
 

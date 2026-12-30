@@ -59,15 +59,15 @@ def written(root: Path) -> str:
 
 def nightly() -> str:
     """One line when the nightly care stands still, or has left something for somebody who knows more. Whoever looks at that
-    settles it: agent-vault care --last takes it off this page."""
+    settles it: agent-vault tidy --last takes it off this page."""
     try:
-        state, lately = json.loads((Path.home() / ".local/state/vault-care/state.json").read_text()), (date.today() - timedelta(days=3)).isoformat()
+        state, lately = json.loads((Path.home() / ".local/state/vault-tidy/state.json").read_text()), (date.today() - timedelta(days=3)).isoformat()
         if state["looked"] < lately:
-            return f"The nightly care of the memory has not run since {state['looked']}: `journalctl --user -u agent-job-vault-care` says why."
+            return f"The nightly care of the memory has not run since {state['looked']}: `journalctl --user -u agent-job-vault-tidy` says why."
         if state.get("failed", 0) >= 2:
-            return f"The nightly care of the memory went wrong {state['failed']} times in a row: `agent-vault care --last` says why."
+            return f"The nightly care of the memory went wrong {state['failed']} times in a row: `agent-vault tidy --last` says why."
         if state.get("left") and state["ran"] >= lately:
-            return f"The nightly care of the memory left {state['left']} things it could not settle: `agent-vault care --last`. Correct what you know better."
+            return f"The nightly care of the memory left {state['left']} things it could not settle: `agent-vault tidy --last`. Correct what you know better."
     except (OSError, ValueError, KeyError, TypeError):
         pass
     return ""

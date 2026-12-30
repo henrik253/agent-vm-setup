@@ -384,54 +384,65 @@ What is kept where:
 **The tool** `agent-vault` (`setup-agent-vm.sh` installs it) works on both vaults: search,
 read, edit, write, move, index, log, archive, check. In the shell the same is
 `agent-vault help`. A search takes everyday words, shows the best passage of each note,
-and names the words that no passage holds. Of a note over 8 KB, reading shows the top and, by
-line, what the rest is about, so that an agent takes the part it needs. Every note has a
-header with a summary, the words that should find it (`ask`), tags and a date. An agent changes a sentence instead of
-writing a note again; when it does replace a note, the tool names the sentences and facts
-that no note holds any more.
-A long note is split by moving its sections word for word. Every change is a commit of
-that note only, joined with what others pushed. Nothing is deleted: what is no longer true
+and names the words that stand in no note. Of a note over 8 KB, reading shows the top and,
+by line, what the rest is about, so that an agent takes the part it needs. Every note has a
+header with a summary, the words that should find it (`ask`), tags and a date. An agent
+changes a sentence instead of writing a note again; when it does replace a note, the tool
+names the sentences and facts that no note holds any more. A long note is split by moving
+its sections word for word. Every change is a commit of that note only, joined with what
+others pushed. Sessions that save at the same time wait for each other. Text that somebody
+had not committed, for example you in Obsidian, gets a commit of its own before an agent's
+change, so that it is not taken for the agent's. Nothing is deleted: what is no longer true
 goes to `archive/`.
 
 **When a session starts**, and when a long chat was summarized, Claude Code shows the agent
 `agent-vault start`: whether you wrote something into the notes, whether GitHub lacks
-commits of this VM, the last work on all VMs, and the notes that changed last. It also
-brings both vaults up to date. It is a hook in `~/.claude/settings.json`, stays silent in
+commits of this VM, what the nightly care could not settle, the last work on all VMs, and
+the notes that changed last. It also brings both vaults up to date. It is a hook in `~/.claude/settings.json`, stays silent in
 scheduled jobs and waits at most 8 seconds for the network. The other agents run it
 themselves.
 
 Two files of a vault say what its agents leave alone: `.closed-topics` (one word per line:
-a topic you have closed; never listed, shown or changed) and `.keep-as-is` (one note path
-per line: read, never changed).
+a topic you have closed; never listed, shown or changed, in either vault) and `.keep-as-is`
+(one note path per line: read, never changed).
 
-**The nightly care.** Every VM runs the job `vault-care` at 03:20, without anything to
+**The nightly care.** Every VM runs the job `vault-tidy` at 03:20, without anything to
 choose. A program looks for work first, without using your subscription. An agent starts
-for two things only:
+for two things only, and costs about 0.7 dollars at list price then:
 
 - **What is no longer true.** The program collects what was done on this VM since the last
   time (the worklog and the closed tasks of the shared database) and lines that have run
   out by themselves: "waits for H7" when H7 is closed, "planned for January 9" on January
   10, "not merged yet". The agent looks for the sentences that still say the old state and
   corrects those the log proves, a few words each. What it cannot prove it leaves and names.
+  It starts at once for a line that has run out, else for ten new entries, or for one that
+  has waited three days.
 - **Notes that are too long for how they are used:** over 8 KB, and read whole so often
   that a split pays within four weeks. The agent moves sections word for word.
 
 While it is there, it repairs links and headers. It has five tools of `agent-vault` and no
-shell, so it cannot rewrite or archive a note. Then
-the program counts the words that are gone from the notes and those that are new. If they
-are more than corrections take, it takes the night's changes back. The worklog gets one
-entry with the result, `agent-vault care --last` shows all of it, and `agent-vault care
---look` what would be done now. The first VM that finds work in the shared vault in a week
-claims it and looks after it. To let only the program run, take `prompt` out of the job.
+shell: it cannot rewrite or archive a note, and the tools refuse a line of its own and a
+command or address that no note has, since what it reads can come from outside. Then the
+program counts the words that are gone from the notes and those that are new. If they are
+more than corrections take, it takes the night's changes back. A night that was broken off
+is checked by the next one, and after two bad nights no agent starts for a week.
+
+The worklog gets one entry with the result, and `agent-vault tidy --last` shows every change
+and what the night could not settle. The start page of a session says when something waits
+there, and when the nights stand still. `agent-vault tidy` alone shows what would be done
+now. The first VM that finds work in the shared vault in a week claims it and looks after
+it. To let only the program run, take `prompt` out of the job.
 
 Each night, with or without an agent, the program also brings both vaults up to date with
 GitHub, adds what was said to this VM's record and copies Claude Code's own memory
-(`~/.claude/projects/*/memory`) to `assets/claude-memory.json.gz` in the vault.
+(`~/.claude/projects/*/memory`) to `assets/claude-memory.json.gz` in the vault, without
+files that seem to hold a password or key.
 
 **What it costs.** `agent-vault cost` shows what looking things up cost in the last 7 days
 (`--days 30` for longer) and how much of that was wasted: searches that found nothing or
 missed, notes read twice, long notes read whole. It reads the VM's Claude Code transcripts
-and prints numbers and note names only.
+and prints numbers and note names only. Once a week the nightly care writes the sum into the
+worklog: `agent-db log vault-cost`.
 
 To install or update only this part in a VM: `./setup-agent-vm.sh --memory` (no sudo).
 
@@ -487,7 +498,7 @@ refuses text shaped like a password or token, and commits and pushes every chang
 **Tools and jobs.** Every extra tool is listed in `tools/registry.json`, and
 `setup-agent-vm.sh` installs exactly those. A scheduled job is listed in
 `jobs/registry.json`. A job with `"everywhere": true` is a workflow all agents share
-(`vault-care`) and runs on every VM; any other job is domain work and runs in the VMs
+(`vault-tidy`) and runs on every VM; any other job is domain work and runs in the VMs
 that choose it:
 
 ```bash
@@ -510,14 +521,16 @@ Run it in one VM only.
 In a VM, `agent-db` is `mongosh`, signed in to the database `agents`:
 
 ```bash
-agent-db --eval 'db.worklog.find().sort({ts: -1}).limit(20)'      # what was done last
-agent-db --eval 'db.worklog.find({summary: /website/i}).sort({ts: -1}).limit(5)'      # what was done on one topic
-agent-db --eval 'db.worklog.insertOne({ts: new Date(), vm: "agent-vm1", agent: "codex", project: "website", summary: "Fixed the contact form"})'
+agent-db log                                     # what was done last, on all VMs
+agent-db log contact form                        # the entries with these words
+agent-db done website "Fixed the contact form"   # one entry
+agent-db claim website:contact-form              # only one agent gets it; ends with 3 when somebody has it
+agent-db --eval 'db.worklog.countDocuments()'    # anything else mongosh can do
 ```
 
-Writes are atomic. To make sure only one agent does a thing, the agent inserts a
-document with that thing as `_id` before it starts. MongoDB accepts exactly one such
-insert and refuses every other with the error `E11000`:
+Writes are atomic. A claim is a document with that thing as `_id`: MongoDB accepts exactly
+one such insert and refuses every other with the error `E11000`. The same works in every
+collection:
 
 ```bash
 agent-db --eval 'db.job_applications.insertOne({_id: "https://example.com/jobs/123", status: "applying", ts: new Date(), vm: "agent-vm1", agent: "claude-code"})'
@@ -539,14 +552,14 @@ usage is needed for it. A night that fails leaves an entry in the worklog. The r
 what the database holds, so keep it private.
 
 To bring it back, on a new host whose database is still empty: connect a VM ("Connect a
-VM", step 3), then run in that VM
+VM", step 3), then run in that VM, before the other VMs are connected:
 
 ```bash
 agent-db-backup --restore
 ```
 
 It fetches the repo, loads every collection with its indexes, and stops without a change
-when the database holds something already. MongoDB wants 500 MB of free disk for it. For
+when the database holds something already, such as the first entry of a job. MongoDB wants 500 MB of free disk for it. For
 an earlier night, check out its commit in `~/agent-db-backup` first.
 
 ### Agent monitor
