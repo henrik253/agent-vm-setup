@@ -73,8 +73,8 @@ A note without a header: vault_edit with summary and ask, from its own text. A b
 
 NEWS = r"""
   const line = (text) => String(text ?? "").replace(/\s+/g, " ").trim();
-  const nothing = { project: "inbox-check", summary: /\b0 (new|recorded)|recorded 0|no new|none new|nothing new/i };
-  const done = db.worklog.find({ ts: { $gt: new Date(process.env.SINCE) }, vm: os.hostname(), project: { $nin: ["vault-care", "db-backup"] }, $nor: [nothing] });
+  // Jobs are left out, above all the mail check: it retells what strangers wrote, and keeps it in the database anyway.
+  const done = db.worklog.find({ ts: { $gt: new Date(process.env.SINCE) }, vm: os.hostname(), project: { $nin: ["vault-care", "db-backup", "inbox-check"] } });
   const closed = db.tasks.find({ status: { $in: ["done", "dropped"] } });
   print(JSON.stringify({
     entries: done.sort({ ts: 1 }).toArray().map((entry) => ({ ts: entry.ts, project: line(entry.project), summary: line(entry.summary) })),

@@ -68,8 +68,9 @@ exec mongosh "$uri" --quiet --eval '
   } else {
     const words = line(`${FIRST} ${REST}`).split(" ").filter(Boolean).map((word) => new RegExp(word.replace(/[^\w\s]/g, "\\$&"), "i"));
     const both = words.map((word) => ({ $or: [{ project: word }, { summary: word }] }));
-    // Until December 2026 the mail check wrote every half hour that there was nothing new.
-    const routine = { project: "inbox-check", summary: /\b0 (new|recorded)|recorded 0|no new|none new|nothing new/i };
+    // The entries of the mail check retell what strangers wrote, and until December 2026 most of them said that there was
+    // nothing new. The plain list opens every session (agent-vault start), so it goes without them; a search finds the others.
+    const routine = { project: "inbox-check", ...(words.length && { summary: /\b0 (new|recorded)|recorded 0|no new|none new|nothing new/i }) };
     const found = db.worklog.find({ $nor: [routine], $and: [{}, ...both] }).sort({ ts: -1 }).limit(words.length ? 5 : 10).toArray();
     if (!found.length) print("Nothing about that in the worklog.");
     for (const entry of found) {
