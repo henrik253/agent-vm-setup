@@ -384,7 +384,7 @@ What is kept where:
 **The tool** `agent-vault` (`setup-agent-vm.sh` installs it) works on both vaults: search,
 read, edit, write, move, index, log, archive, check. In the shell the same is
 `agent-vault help`. A search takes everyday words, shows the best passage of each note,
-and says so when the answer is weak. Of a note over 8 KB, reading shows the top and, by
+and names the words that no passage holds. Of a note over 8 KB, reading shows the top and, by
 line, what the rest is about, so that an agent takes the part it needs. Every note has a
 header with a summary, the words that should find it (`ask`), tags and a date. An agent changes a sentence instead of
 writing a note again; when it does replace a note, the tool names the facts that got lost.
@@ -415,8 +415,8 @@ for two things only:
 - **Notes that are too long for how they are used:** over 8 KB, and read whole so often
   that a split pays within four weeks. The agent moves sections word for word.
 
-While it is there, it adds search words that were missing and repairs links and headers. It
-has five tools of `agent-vault` and no shell, so it cannot rewrite or archive a note. Then
+While it is there, it repairs links and headers. It has five tools of `agent-vault` and no
+shell, so it cannot rewrite or archive a note. Then
 the program counts the words that are gone from the notes and those that are new. If they
 are more than corrections take, it takes the night's changes back. The worklog gets one
 entry with the result, `agent-vault care --last` shows all of it, and `agent-vault care

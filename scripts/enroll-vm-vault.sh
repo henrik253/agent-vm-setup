@@ -148,8 +148,8 @@ Use it through the tool \`agent-vault\`, or the command of that name: \`agent-va
 - **Search before you work, before you write and before you ask the person:**
   \`vault_search\` with everyday words. The passages it shows are mostly the answer; for more,
   read the lines it names (\`vault_read\` with \`start\` and \`lines\`), since every line you read
-  is paid for again with each answer. After WEAK ANSWER, ask again in other words. For an
-  exact text, use grep.
+  is paid for again with each answer. It names the words that no passage holds: then ask
+  again in other words. For an exact text, use grep.
 - **Write down at once what will matter again:** how a site or tool behaves, a procedure
   that worked, a mistake to avoid, and what the person decides, in their words, with the day.
   Not what the code or the database already says.

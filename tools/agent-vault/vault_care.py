@@ -12,8 +12,7 @@ An agent starts for these two:
   state    what was done on this VM since the last time (worklog, closed tasks), to be compared with the notes; and lines that
            have run out by themselves: they wait for a task that is closed, name a day ahead that has passed, say "not merged yet"
   split    a note over 8 KB that agents keep reading whole, often enough for the split to pay within four weeks
-These two wait until an agent starts anyway:
-  words    a search after which the agent opened a note the search had not shown, and which still does not show it
+And this waits until an agent starts anyway:
   repair   a link to a note that does not exist, a note without a header, a note nothing leads to, conflict marks
 A long note nobody reads whole is no work, nor is a note's age. Left out are notes kept as they are, closed topics, notes somebody
 is writing just now, and for a split those the person has changed. What an agent has judged rests for a month. The shared vault of
@@ -42,13 +41,13 @@ from collections import Counter
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
-MOST = {"state": 25, "split": 3, "words": 8, "repair": 12}      # of each kind a night
+MOST = {"state": 25, "split": 3, "repair": 12}      # of each kind a night
 REST_DAYS = 30
 ENTRIES, ENTRY, WORTH = 60, 600, 3        # entries of the worklog a night, characters of each; fewer than 3 wait for the next night
 # After a split a reader still takes 9.1 KB (the main note, six times in ten a part, one request more); a KB read whole costs
 # 0.0064 units, a split 0.75 (measured in December 2026). So it pays within four weeks from 29 KB saved a week.
 SPLIT_LEAVES, SPLIT_PAYS = 9.1, 29
-LOST, GAINED = 150, 400                   # words a night may take out of the notes, and add to them
+LOST, GAINED = 120, 200                   # words a night may take out of the notes, and add to them (a full one: 19 and 17)
 JOB = "vault-care"                        # also the name its commits carry (the runner sets GIT_AUTHOR_NAME)
 STATE = Path.home() / ".local/state/vault-care"
 PROJECTS, MEMORY = Path.home() / ".claude/projects", "assets/claude-memory.json.gz"
@@ -67,9 +66,6 @@ Write only what the lists or another note prove. Not proven: leave the sentence,
     "split": """Split by topic: agents read these long notes whole
 
 vault_read each with whole: true and decide which sections most readers do not need. Move those with vault_move: all sections of one topic into one new note beside it (projects/boat.md gets projects/boat-building.md), with a summary (one sentence, at most 200 characters) and an ask line (the everyday words somebody would search for who does not know the note). It moves the text word for word: never write a note's text again to split it. What stays is what most readers need first, about 5 KB, and the links to the parts. A part needs no line in index.md. Leave a note whole when it is one topic that is read as one piece, and say so at the end.""",
-    "words": """Everyday words that are missing in a note's ask line
-
-A search with these words did not show the note the agent then opened. Look at the note (vault_read, only the part that fits). If it answers the words, add the missing everyday words: vault_edit with add_ask, words and not sentences. If the agent wanted something else, leave it.""",
     "repair": """Repair
 
 A note without a header: vault_edit with summary and ask, from its own text. A broken link: vault_edit, to the note that is meant (vault_search finds it), or without the brackets. A note nothing leads to: vault_index, beside the note it belongs with, or with when (the situation in which to read it). Conflict marks: keep what is true of both texts, take the marks out. Two notes with one name: only say it at the end.""",
@@ -189,10 +185,9 @@ def in_work(vault) -> tuple[set[str], set[str]]:
 
 def work(vault, calls: list, in_vault: str, tasks: dict[str, dict], today: date) -> dict[str, list[tuple[str, str]]]:
     """{kind: [(what it is about, the line to print)]} for one vault, the most worthwhile first."""
-    tool, report, closed = load("agent_vault"), vault.check(), vault.closed()
-    prefix, kept = tool.SHARED_PREFIX if in_vault == "shared-vault" else "", set(vault._listed(".keep-as-is"))
+    report, prefix = vault.check(), load("agent_vault").SHARED_PREFIX if in_vault == "shared-vault" else ""
     busy, persons = in_work(vault)
-    found = {"state": [], "split": [], "words": [], "repair": []}
+    found = {"state": [], "split": [], "repair": []}
 
     for note, number, row, why in ran_out(vault, tasks, today):
         if note not in busy:
@@ -209,17 +204,6 @@ def work(vault, calls: list, in_vault: str, tasks: dict[str, dict], today: date)
     for note in sorted(saved, key=lambda note: (-saved[note], note)):
         if saved[note] >= SPLIT_PAYS and note not in busy | persons:
             found["split"].append((prefix + note, f"{prefix}{note}: {sizes[note]:.1f} KB, read whole {week[note]} times in 7 days"))
-
-    done = set()
-    for call in calls:
-        words, wanted = call.get("words", ""), call.get("wanted", "")
-        if call["why"] != "missed" or call.get("wanted_in") != in_vault or not words or (words.lower(), wanted) in done:
-            continue
-        done.add((words.lower(), wanted))
-        if wanted in kept | busy or vault._names(words + wanted, closed) or not (vault.root / wanted).is_file():
-            continue
-        if all(hit["note"] != wanted for hit in vault.find(words, shared=False)):
-            found["words"].append((f"{words.lower()} > {prefix}{wanted}", f'"{words}" did not show {prefix}{wanted}'))
 
     for key, says in (("torn", "{} has conflict marks"), ("broken_links", "{} is a link to a note that does not exist"), ("no_header", "{} has no header (summary, ask, tags)"),
                       ("not_in_index", "{}: nothing leads to it from the index"), ("same_name", "{}: notes with the same name")):
@@ -253,17 +237,20 @@ def listing(todo: dict, entries: list[dict], shut: list[dict]) -> str:
 # ------------------------------------------------------------------ what the agent did
 
 def balance(vault, commits: list[str]) -> tuple[int, int, set[str]]:
-    """(words these commits took out of the notes, words they put in, the notes they touched). Moved text counts as neither."""
-    out, into, notes = Counter(), Counter(), set()
+    """(words these commits took out of the notes, words they added to their text, the notes they touched). Moved text counts as
+    neither, and what is new in a header or in the link to a new part is not text."""
+    out, into, new, notes = Counter(), Counter(), Counter(), set()
     for commit in commits:
         for row in git(vault, "show", "--format=", "-U0", "--no-renames", "--no-color", commit, "--", "*.md").splitlines():
             if row.startswith(("--- a/", "+++ b/")):
                 notes.add(row[6:])
             elif row[:1] == "-" and row != "--- /dev/null" and not row.startswith("-updated: "):
                 out.update(re.findall(r"\w+", row[1:]))
-            elif row[:1] == "+" and not re.match(r"\+(?:summary|ask|tags|updated|source|More in \[\[|---)", row):      # the head of a new part, the link to it
+            elif row[:1] == "+":
                 into.update(re.findall(r"\w+", row[1:]))
-    return sum((out - into).values()), sum((into - out).values()), notes
+                if not re.match(r"\+(?:(?:summary|ask|tags|updated|source): |More in \[\[)", row):
+                    new.update(re.findall(r"\w+", row[1:]))
+    return sum((out - into).values()), sum((new - out).values()), notes
 
 
 def take_back(vault, commits: list[str]) -> bool:

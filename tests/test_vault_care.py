@@ -25,11 +25,7 @@ def note(summary="A note.", ask="", updated="2027-01-02", body="Text."):
 
 
 def read_whole(name, size, times=1, day="2027-01-12", vault="vault"):
-    return [{"kind": "read", "vault": vault, "notes": [name], "whole": {name: size * 1024}, "why": "whole long note", "day": day, "words": ""}] * times
-
-
-def missed(words, wanted, vault="vault"):
-    return {"kind": "search", "vault": vault, "notes": [], "why": "missed", "words": words, "wanted": wanted, "wanted_in": vault, "day": "2027-01-12"}
+    return [{"kind": "read", "vault": vault, "notes": [name], "whole": {name: size * 1024}, "why": "whole long note", "day": day}] * times
 
 
 def git(at, *args, mail="vm+agent@example.com", name="agent"):
@@ -74,7 +70,7 @@ class WorkTests(Temporary):
         return {kind: [key for key, _ in rows] for kind, rows in vault_care.work(self.vault, list(calls), "vault", tasks or {}, TODAY).items()}
 
     def test_a_long_note_is_split_only_when_that_pays_within_four_weeks(self):
-        self.assertEqual(self.work(), {"state": [], "split": [], "words": [], "repair": []}, "long, but nobody reads it whole")
+        self.assertEqual(self.work(), {"state": [], "split": [], "repair": []}, "long, but nobody reads it whole")
         self.assertEqual(self.work(*read_whole("projects/boat.md", 12.4, 8))["split"], [], "8 times 3.3 KB saved a week")
         self.assertEqual(self.work(*read_whole("projects/boat.md", 12.4, 9), *read_whole("sites/harbour.md", 20, 4))["split"], ["sites/harbour.md", "projects/boat.md"])
         self.assertEqual(self.work(*read_whole("projects/boat.md", 12.4, 30, day="2027-01-08"))["split"], [], "nobody reads it any more")
@@ -95,14 +91,6 @@ class WorkTests(Temporary):
         now, persons = vault_care.in_work(self.vault)
         self.assertEqual((now >= {"projects/boat.md", "how-to/lone.md", "sites/harbour.md"}, persons), (True, {"sites/harbour.md"}))
 
-    def test_a_missed_search_is_work_until_the_note_is_found_with_its_words(self):
-        call = missed("lacquer for the outside", "projects/boat.md")
-        self.assertEqual(self.work(call, call)["words"], ["lacquer for the outside > projects/boat.md"])
-        self.assertEqual(self.work(missed("varnish the hull", "projects/boat.md"))["words"], [], "a search shows it by now")
-        self.assertEqual(self.work(missed("secretword paint", "projects/boat.md"), missed("lacquer", "projects/gone.md"), missed("lacquer", "notes/kept.md"))["words"], [])
-        self.vault.edit("projects/boat.md", add_ask="lacquer, paint the outside")
-        self.assertEqual(self.work(call)["words"], [])
-
     def test_sentences_that_time_or_a_closed_task_has_overtaken_are_found(self):
         tasks = {"H7": {"status": "done", "closed": "2027-01-10", "how": "he said yes"}, "A3": {"status": "dropped", "closed": "", "how": ""}}
         old = ["- Waits for him: H7 the paint, H8 the sails.", "Blocked until A3 is there.", "We launch: planned for January 9.", "The berth is free until Monday.",
@@ -118,7 +106,7 @@ class WorkTests(Temporary):
         self.assertEqual(vault_care.ran_out(self.vault, tasks, TODAY), [], "written today")
 
     def test_what_was_judged_rests_for_a_month_and_a_night_has_a_limit(self):
-        found = {"state": [], "split": [(f"n{i}.md", f"line {i}") for i in range(5)], "words": [], "repair": [("no_header a.md", "a.md has no header")]}
+        found = {"state": [], "split": [(f"n{i}.md", f"line {i}") for i in range(5)], "repair": [("no_header a.md", "a.md has no header")]}
         keys = lambda listed: {kind: [key for key, _ in rows] for kind, rows in vault_care.tonight([found, found | {"split": []}], listed, TODAY).items()}
         self.assertEqual(keys({})["split"], ["split n0.md", "split n1.md", "split n2.md"])
         later = keys({"split n0.md": "2027-01-12", "split n1.md": "2026-12-15", "split n2.md": "2026-12-14", "repair no_header a.md": "2027-01-12"})
@@ -126,7 +114,7 @@ class WorkTests(Temporary):
         self.assertEqual(later["repair"], [])
 
     def test_the_list_explains_only_the_kinds_it_has(self):
-        nothing = {"state": [], "split": [], "words": [], "repair": []}
+        nothing = {"state": [], "split": [], "repair": []}
         self.assertEqual(vault_care.listing(nothing, [], []), "")
         text = vault_care.listing(nothing | {"repair": [("k", "a.md has no header")]}, [], [])
         self.assertTrue(text.startswith("## Repair"), text)
@@ -233,6 +221,8 @@ class NightTests(Temporary):
         self.assertIn('projects/boat.md:9: "The mast is not merged yet."', listed)
         self.assertNotIn("Split by topic", listed)
         self.agent("vault_edit", path="projects/boat.md", old="is not merged yet", new="is merged since January 9")
+        self.agent("vault_edit", path="projects/boat.md", ask="mast, planks")
+        self.agent("vault_edit", path="projects/boat.md", add_ask="ribs")
         said = self.care("--after", answer=self.answer())
         self.assertIn("1 notes of ~/vault changed (2 words out, 3 in); 0.41 units. Corrected the mast in projects/boat.md.", said)
         self.assertIn(f"done vault-care {said.splitlines()[0]}", (self.home / "told.txt").read_text())

@@ -100,12 +100,16 @@ WHICH = {"vault": {"type": "string", "enum": ["own", "shared"], "default": "own"
                                   "A path that starts with 'shared:' says the same"}}
 
 
+# Claude Code knows only the names of a server's tools until an agent asks for one, and in 519 searches nobody did: they took
+# grep, which found nothing half of the time. So it loads these two at the start (code.claude.com/docs/en/mcp).
+AT_THE_START = {"_meta": {"anthropic/alwaysLoad": True}}
+
 TOOLS = [
-    {"name": "vault_search", "title": "Search the memory",
+    {"name": "vault_search", "title": "Search the memory", **AT_THE_START,
      "description": ("Finds the notes that answer a question or fit some words, the best first, each with its best passage "
                      "and the line it stands on; mostly that passage is all you need. Searches this VM's vault and the "
                      "shared vault of all VMs (those notes start with 'shared:'). Everyday words are fine, not all have to "
-                     "occur; when it says WEAK ANSWER, ask again with other words. Without query: lists the notes with "
+                     "occur; it names those that no passage holds. Without query: lists the notes with "
                      "their summaries. folder limits it, e.g. 'sites'. The archive is left out unless asked for."),
      "inputSchema": {"type": "object", "additionalProperties": False, "properties": {
          **_text("query"), **_text("folder"),
@@ -113,7 +117,7 @@ TOOLS = [
          **_text("include_archive", "boolean", default=False),
          "vault": {"type": "string", "enum": ["both", "own", "shared"], "default": "both"}}},
      "annotations": {"readOnlyHint": True}},
-    {"name": "vault_read", "title": "Read a note",
+    {"name": "vault_read", "title": "Read a note", **AT_THE_START,
      "description": ("Shows one note. path is what vault_search printed, e.g. 'sites/greenhouse.md'. start and "
                      "lines show only part of it: the line numbers vault_search printed, and how many lines. Of a note "
                      f"over {LONG_BYTES // 1024} KB it shows the top and, by line, what the rest is about, so that you can take the part "
@@ -1062,9 +1066,9 @@ def call_tool(vault: Vault, name: str, arguments: dict) -> tuple[str, bool]:
             rows = [f"{hit['note']}:{hit['line']}  ({hit['under']})\n{hit['text']}"
                     + (f"\nalso line {', '.join(map(str, hit['also']))}" if hit["also"] else "") for hit in found]
             best = max(found, key=lambda hit: hit["holds"])
-            if best["holds"] < STRONG:         # agents take a weak answer for the answer unless the search says so
-                rows.append(f"WEAK ANSWER: the best passage has nothing on {', '.join(best['lacks'][:8])}. Search again with other words for the "
-                            "same thing, or read index.md.")
+            if best["holds"] < STRONG:         # agents take what comes for the answer unless the search says so; often it is one, in other words
+                rows.append(f"The best passage has nothing on: {', '.join(best['lacks'][:8])}. If none of these answers the question in other words, "
+                            "search again with other words for the same thing, or read index.md.")
             return f"{FROM_OUTSIDE}\n\n" + "\n\n".join(rows), False
         if name == "vault_read":
             return f"{FROM_OUTSIDE}\n\n{vault.read(arguments.get('path'), arguments.get('start'), arguments.get('lines'), bool(arguments.get('whole')))}", False

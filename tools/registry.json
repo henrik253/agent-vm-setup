@@ -64,7 +64,7 @@
       "kind": "mcp",
       "scope": "agents",
       "command": "agent-vault-mcp",
-      "summary": "This VM's own memory, an Obsidian vault in ~/vault, and the shared vault of all VMs in ~/shared-vault: vault_search finds the passage that answers a question in both and says when the answer is weak, vault_read (of a long note the top and what the rest is about), vault_edit (part of a note), vault_write (a whole one), vault_move (sections to another note, word for word), vault_index, vault_log, vault_archive and vault_check.",
+      "summary": "This VM's own memory, an Obsidian vault in ~/vault, and the shared vault of all VMs in ~/shared-vault: vault_search finds the passage that answers a question in both and names the words that no passage holds, vault_read (of a long note the top and what the rest is about), vault_edit (part of a note), vault_write (a whole one), vault_move (sections to another note, word for word), vault_index, vault_log, vault_archive and vault_check.",
       "access": "Reads and writes Markdown notes inside ~/vault and ~/shared-vault and nothing outside them. Never deletes: old notes go to archive/, and git keeps every version. Replaces a note only as this session has read it. Refuses text shaped like a password or token, topics the person has closed (.closed-topics) and notes that are kept as they are (.keep-as-is).",
       "agents": [
         "claude-code",

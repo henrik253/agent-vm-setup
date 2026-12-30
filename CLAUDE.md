@@ -21,6 +21,7 @@ owns the machines. This file is for you.
 | `monitor/server/` | host | Python (FastAPI): the dashboard's API, sign-in, live stream, VM screens |
 | `monitor/web/` | host | React and TypeScript: the dashboard, built to `monitor/web/dist/` |
 | `tools/agent-vault/` | VM | The memory tool for `~/vault`; one Python file per tool topic, standard library only |
+| `tools/agent-db-backup/` | VM | The shared database in a private GitHub repo, every night, on the one VM whose `AGENT_JOBS` name `db-backup` |
 | `tools/registry.json`, `tools/agent-mail/` | VM | The agents' extra tools; `setup-agent-vm.sh` installs exactly these |
 | `jobs/registry.json` | VM | Scheduled agent runs, chosen per VM with `AGENT_JOBS` |
 | `tests/` | anywhere | Unit tests, with fake CLIs |

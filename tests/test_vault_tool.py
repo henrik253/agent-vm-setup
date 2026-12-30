@@ -577,9 +577,11 @@ class VaultToolTests(unittest.TestCase):
         self.assertEqual((found.count("notes/boat.md:"), found.count("notes/house.md:")), (1, 1))
         self.assertIn("notes/boat.md:10  (Boat)\n- the anchor chain has thirty links\n", found)
         self.assertIn("notes/boat.md:9  (Boat)\n- the anchor is rusty\nalso line 10\n", self.ok("vault_search", query="anchor"))
-        self.assertNotIn("WEAK ANSWER", found)
+        self.assertNotIn("has nothing on", found)
         weak = self.ok("vault_search", query="anchor windlass motor voltage")
-        self.assertIn("WEAK ANSWER: the best passage has nothing on windlass, motor, voltage.", weak)
+        self.assertIn("The best passage has nothing on: windlass, motor, voltage.", weak)
+        listed = {tool["name"]: tool.get("_meta", {}) for tool in vault_tool.TOOLS}
+        self.assertEqual([name for name, meta in listed.items() if meta.get("anthropic/alwaysLoad")], ["vault_search", "vault_read"], "known from the start")
         self.assertEqual(self.ok("vault_search", query="house").split("\n\n")[1].split(":")[0], "notes/house.md")   # by its name
 
     def test_the_same_tools_work_in_the_shell(self):
