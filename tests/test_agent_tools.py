@@ -288,13 +288,6 @@ class JobRunnerTests(unittest.TestCase):
         self.assertNotIn("bypassPermissions", text)
         self.assertNotIn("dangerously", text)
 
-    def test_the_job_file_resolves_tools_into_the_shape_the_runner_reads(self):
-        job = {"mcp": {"agent-mail": "/home/u/.local/bin/agent-mail-mcp"}, "commands": ["agent-db"]}
-        allowed = [*("mcp__" + name for name in job["mcp"]), *(f"Bash({c} *)" for c in job["commands"])]
-        self.assertEqual(allowed, ["mcp__agent-mail", "Bash(agent-db *)"])
-        self.assertIn('allowed=$(jq -r \'[(.mcp | keys[] | "mcp__" + .), (.commands[] | "Bash(" + . + " *)")] | join(",")\'',
-                      self.runner())
-
     @unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "needs jq and bash")
     def test_a_check_that_finds_no_work_starts_no_agent(self):
         with tempfile.TemporaryDirectory() as home:
@@ -304,9 +297,10 @@ class JobRunnerTests(unittest.TestCase):
             (home / ".config/agent-jobs").mkdir(parents=True)
             text = self.runner()
             (bin_ / "agent-job").write_text(text[text.index("\n") + 1:] + "\n")
-            (bin_ / "claude").write_text('#!/usr/bin/env bash\ncat >"$HOME/asked.txt"\necho "$@" >"$HOME/how.txt"\n')
+            (bin_ / "claude").write_text('#!/usr/bin/env bash\ncat >"$HOME/asked.txt"\necho "$@" >"$HOME/how.txt"\necho "it is tidy"\n')
             (bin_ / "agent-look").write_text('#!/usr/bin/env bash\necho "split $1.md"\nexit "$(cat "$HOME/code")"\n')
-            for name in ("agent-job", "claude", "agent-look"):
+            (bin_ / "agent-check").write_text('#!/usr/bin/env bash\necho "checked with $1: $(cat)"\nexit 1\n')
+            for name in ("agent-job", "claude", "agent-look", "agent-check"):
                 (bin_ / name).chmod(0o755)
             job = {"name": "tidy", "agent": "claude-code", "prompt": "Tidy up.\nThen stop.", "first": "agent-look long",
                    "mcp": {}, "commands": ["agent-db"]}
@@ -326,19 +320,26 @@ class JobRunnerTests(unittest.TestCase):
             asked = run(0)[1]
             self.assertTrue(asked.startswith("Tidy up.\nThen stop.\n\nWhat "), asked)
             self.assertIn("split long.md", asked)
-            asked = run(1)[1]                       # a check that breaks does not end the job in silence
-            self.assertIn("agent-look long failed (exit code 1)", asked)
+            self.assertEqual(run(1, 1)[1], None)    # without its list no agent starts, and the failure shows in systemd
             self.assertEqual(run(3, first=None)[1], "Tidy up.\nThen stop.\n")
             for code, ends in ((0, 0), (3, 0), (1, 1)):          # a job without a prompt is its program alone: a failure shows in systemd
                 self.assertEqual(run(code, ends, prompt=None, agent="program")[1], None)
-            self.assertIn("--permission-mode dontAsk", (home / "how.txt").read_text())
-            self.assertIn("Bash(agent-db *)", (home / "how.txt").read_text())
+            how = lambda: (home / "how.txt").read_text()  # noqa: E731
+            run(0)
+            self.assertIn("--permission-mode dontAsk --max-budget-usd 5 --output-format text", how())
+            self.assertIn("--allowedTools Bash(agent-db *) --", how())
+            servers = {"agent-mail": "/x/mail", "agent-vault": "/x/vault"}
+            out = run(0, 1, mcp=servers, commands=[], calls={"agent-vault": ["vault_read", "vault_edit"]}, after="agent-check twice", max_units=3)[0]
+            self.assertEqual(out, "checked with twice: it is tidy\n", "the check has the last word, and its exit code is the job's")
+            self.assertIn("--allowedTools mcp__agent-mail,mcp__agent-vault__vault_read,mcp__agent-vault__vault_edit --", how())
+            self.assertIn("--max-budget-usd 3 --output-format json", how())
+            self.assertIn('"agent-vault":{"type":"stdio","command":"/x/vault","env":{"GIT_AUTHOR_NAME":"tidy"}}', how())
 
     def test_a_job_looks_for_its_work_with_a_command_of_the_catalog(self):
         commands = {tool["command"] for tool in TOOLS if tool["kind"] == "command"}
         for job in JOBS:
-            if job.get("first"):
-                self.assertIn(job["first"].split()[0], commands, job["name"])
+            for program in filter(None, (job.get("first"), job.get("after"))):
+                self.assertIn(program.split()[0], commands, job["name"])
 
 
 if __name__ == "__main__":

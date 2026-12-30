@@ -69,6 +69,15 @@ class Changes:
             seen = self.git("rev-parse", "HEAD")
         return self.commits(f"{seen}..origin/main"), self.on_disk()
 
+    def follow(self) -> None:
+        """Bring the folder up to date without taking the person's changes for seen."""
+        if not self.seen_file.exists():
+            self.seen_file.write_text(self.git("rev-parse", "HEAD") + "\n")
+        try:
+            self.git("merge", "-q", "--ff-only", "origin/main")
+        except RuntimeError:                       # commits of our own, or an unsaved change to the same note: the next save joins them
+            pass
+
     def show(self, found: list, disk: list) -> None:
         for sha, when, who, message in found:
             print(f"== {self.root.name}, {when}, {who}: {'(a closed topic)' if self.shut(message) else message}  ({sha[:7]})")

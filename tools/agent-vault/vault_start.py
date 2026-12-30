@@ -41,6 +41,7 @@ def written(root: Path) -> str:
     vault = load("vault_changes").Changes(root, PATIENCE)
     try:
         found, disk = vault.new()
+        vault.follow()
     except (RuntimeError, OSError, subprocess.TimeoutExpired):       # silence would say: nothing new
         return f"GitHub did not answer, so nobody knows whether the person has written into ~/{root.name}: try `agent-vault changes` later."
     disk = [name for name in disk if not vault.shut(name)]
@@ -49,6 +50,15 @@ def written(root: Path) -> str:
     last = f', the last on {found[-1][1]}: "{"(a closed topic)" if vault.shut(found[-1][3]) else short(found[-1][3], 80)}"' if found else ""
     parts = ([f"{len(found)} commit{'s' * (len(found) > 1)}{last}"] if found else []) + ([f"{len(disk)} files without a commit"] if disk else [])
     return f"The person has written into ~/{root.name} since the last look ({'; '.join(parts)}). `agent-vault changes` shows it."
+
+
+def unsaved(root: Path) -> str:
+    """One line about commits that only this machine has."""
+    lacks = load("agent_vault").Vault(root)._not_pushed()
+    if not lacks:
+        return ""
+    what = "has no copy on GitHub" if lacks == [load("agent_vault").NO_COPY] else f"has {len(lacks)} commit{'s' * (len(lacks) > 1)} that GitHub lacks (git pull --rebase, then push)"
+    return f"~/{root.name} {what}: the only copy is on this machine."
 
 
 def done(closed) -> list[str] | None:
@@ -77,7 +87,7 @@ def page() -> str:
     with ThreadPoolExecutor(4) as pool:                    # GitHub twice and the database, at the same time
         news, log = [pool.submit(written, root) for root in roots], pool.submit(done, vault.closed())
         news, log = [line for line in (one.result() for one in news) if line], log.result()
-    parts = [f"How things stand in the memory of this VM, {datetime.now():%B %d, %H:%M}."] + news
+    parts = [f"How things stand in the memory of this VM, {datetime.now():%B %d, %H:%M}."] + news + list(filter(None, map(unsaved, roots)))
     if log is None and (Path.home() / ".config/agent-vm/db.env").exists():
         parts.append("The shared database did not answer: what was done last is not shown here (`agent-db log`).")
     elif log:

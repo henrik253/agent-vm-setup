@@ -384,16 +384,18 @@ What is kept where:
 **The tool** `agent-vault` (`setup-agent-vm.sh` installs it) works on both vaults: search,
 read, edit, write, move, index, log, archive, check. In the shell the same is
 `agent-vault help`. A search takes everyday words, shows the best passage of each note,
-and says so when the answer is weak. Every note has a header with a summary, the words
-that should find it (`ask`), tags and a date. An agent changes a sentence instead of
+and says so when the answer is weak. Of a note over 8 KB, reading shows the top and, by
+line, what the rest is about, so that an agent takes the part it needs. Every note has a
+header with a summary, the words that should find it (`ask`), tags and a date. An agent changes a sentence instead of
 writing a note again; when it does replace a note, the tool names the facts that got lost.
 A long note is split by moving its sections word for word. Every change is a commit of
 that note only, joined with what others pushed. Nothing is deleted: what is no longer true
 goes to `archive/`.
 
 **When a session starts**, and when a long chat was summarized, Claude Code shows the agent
-`agent-vault start`: whether you wrote something into the notes, the last work on all VMs,
-and the notes that changed last. It is a hook in `~/.claude/settings.json`, stays silent in
+`agent-vault start`: whether you wrote something into the notes, whether GitHub lacks
+commits of this VM, the last work on all VMs, and the notes that changed last. It also
+brings both vaults up to date. It is a hook in `~/.claude/settings.json`, stays silent in
 scheduled jobs and waits at most 8 seconds for the network. The other agents run it
 themselves.
 
@@ -402,15 +404,28 @@ a topic you have closed; never listed, shown or changed) and `.keep-as-is` (one 
 per line: read, never changed).
 
 **The nightly care.** Every VM runs the job `vault-care` at 03:20, without anything to
-choose. A program looks for work first, without using your subscription: long notes that
-agents keep reading whole, searches that did not show the note the agent then opened,
-broken links, notes without a header or without a way to them. Only when it finds some
-does an agent start. It moves sections, adds search words and repairs; it changes nothing
-that a note says and archives nothing. On Sundays the first VM to claim the week does the
-same for the shared vault. `agent-vault care --look` shows what it would do now. The same
-program pushes commits that GitHub does not have yet, adds what was said to this VM's record
-and copies Claude Code's own memory (`~/.claude/projects/*/memory`) to
-`assets/claude-memory.json` in the vault.
+choose. A program looks for work first, without using your subscription. An agent starts
+for two things only:
+
+- **What is no longer true.** The program collects what was done on this VM since the last
+  time (the worklog and the closed tasks of the shared database) and lines that have run
+  out by themselves: "waits for H7" when H7 is closed, "planned for January 9" on January
+  10, "not merged yet". The agent looks for the sentences that still say the old state and
+  corrects those the log proves, a few words each. What it cannot prove it leaves and names.
+- **Notes that are too long for how they are used:** over 8 KB, and read whole so often
+  that a split pays within four weeks. The agent moves sections word for word.
+
+While it is there, it adds search words that were missing and repairs links and headers. It
+has five tools of `agent-vault` and no shell, so it cannot rewrite or archive a note. Then
+the program counts the words that are gone from the notes and those that are new. If they
+are more than corrections take, it takes the night's changes back. The worklog gets one
+entry with the result, `agent-vault care --last` shows all of it, and `agent-vault care
+--look` what would be done now. The first VM that finds work in the shared vault in a week
+claims it and looks after it. To let only the program run, take `prompt` out of the job.
+
+Each night, with or without an agent, the program also brings both vaults up to date with
+GitHub, adds what was said to this VM's record and copies Claude Code's own memory
+(`~/.claude/projects/*/memory`) to `assets/claude-memory.json.gz` in the vault.
 
 **What it costs.** `agent-vault cost` shows what looking things up cost in the last 7 days
 (`--days 30` for longer) and how much of that was wasted: searches that found nothing or
@@ -480,9 +495,11 @@ AGENT_JOBS="" ./setup-agent-vm.sh                # this VM runs only the jobs ev
 ```
 
 A run is `claude -p` in `~/agent-jobs/NAME`, with only the job's tools. Nobody is there
-to approve anything, so everything else is refused. A job can name a program that looks
-for work first (`first`): when it finds none, no agent starts. A job without a prompt is
-that program alone (`db-backup`). `inbox-check` reads the mail of the
+to approve anything, so everything else is refused; `calls` limits a tool to some of its
+functions, `max_units` a run to a cost in dollars at list price. A job can name a program
+that looks for work first (`first`): when it finds none, no agent starts. A job without a
+prompt is that program alone (`db-backup`). A program named in `after` checks what the
+agent did. `inbox-check` reads the mail of the
 last two days every 30 minutes, records replies to applications in the collections
 `mail` and `job_applications`, and marks those that need you (`needs_person: true`).
 Run it in one VM only.

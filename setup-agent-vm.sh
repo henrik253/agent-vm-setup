@@ -875,11 +875,13 @@ export NVM_DIR="$HOME/.nvm"
 work="$HOME/agent-jobs/$name"
 mkdir -p "$work"
 cd "$work"
-# A job can name a program that looks for work first, so that no agent starts when there is none: it ends with 3 then.
-# What it prints is the agent's list of work and stands after the prompt. If it breaks, the agent runs and hears so.
-# A job without a prompt is that program alone.
+# A job can name a program that looks for work first (first), so that no agent starts when there is none: it ends with 3
+# then. What it prints is the agent's list of work and stands after the prompt. If it breaks, the job fails, and the
+# monitor shows it. A job without a prompt is that program alone. The program in after has the last word: it gets the
+# agent's answer as JSON, checks what the agent did, and its exit code is the job's.
 first=$(jq -r '.first // empty' "$job")
 prompt=$(jq -r '.prompt // empty' "$job")
+after=$(jq -r '.after // empty' "$job")
 found=""
 if [[ -n $first ]]; then
   read -ra words <<<"$first"
@@ -889,18 +891,25 @@ if [[ -n $first ]]; then
     echo "agent-job: $name has nothing to do ($first): no agent started."
     exit 0
   fi
-  [[ -n $prompt ]] || { echo "$found"; exit "$code"; }
-  [[ $code == 0 ]] || found="$first failed (exit code $code). Say so at the end, and work without it. $found"
+  [[ -n $prompt && $code == 0 ]] || { echo "$found"; exit "$code"; }
   found=$(printf '\n\nWhat "%s" found just now:\n\n%s' "$first" "$found")
 fi
 [[ $(jq -r .agent "$job") == claude-code ]] || { echo "agent-job: only claude-code jobs can run yet" >&2; exit 2; }
-# Only the job's tools: its MCP servers and nothing else, its commands through Bash and
-# no other command, no other built-in tool. Anything else is refused, not asked about.
-mcp=$(jq -c '{mcpServers: (.mcp | with_entries(.value = {type: "stdio", command: .value}))}' "$job")
-allowed=$(jq -r '[(.mcp | keys[] | "mcp__" + .), (.commands[] | "Bash(" + . + " *)")] | join(",")' "$job")
+# Only the job's tools: its MCP servers and nothing else (of a server named in calls only those tools), its commands
+# through Bash and no other command, no other built-in tool. Anything else is refused, not asked about. Commits a
+# server makes carry the job's name. max_units ends a run that costs more, in dollars at list price.
+mcp=$(jq -c --arg n "$name" '{mcpServers: (.mcp | with_entries(.value = {type: "stdio", command: .value, env: {GIT_AUTHOR_NAME: $n}}))}' "$job")
+allowed=$(jq -r '. as $job | [(.mcp | keys[] as $t | "mcp__" + $t + ($job.calls[$t] | if . then "__" + .[] else "" end)),
+  (.commands[] | "Bash(" + . + " *)")] | join(",")' "$job")
 builtin=$(jq -r 'if (.commands | length) > 0 then "Bash" else "" end' "$job")
-printf '%s%s\n' "$prompt" "$found" | exec claude -p --strict-mcp-config --mcp-config "$mcp" --tools "$builtin" \
-  --allowedTools "$allowed" --permission-mode dontAsk --output-format text
+run=(claude -p --strict-mcp-config --mcp-config "$mcp" --tools "$builtin" --allowedTools "$allowed" --permission-mode dontAsk
+  --max-budget-usd "$(jq -r '.max_units // 5' "$job")" --output-format)
+if [[ -n $after ]]; then
+  read -ra words <<<"$after"
+  printf '%s%s\n' "$prompt" "$found" | "${run[@]}" json | "${words[@]}"
+else
+  printf '%s%s\n' "$prompt" "$found" | exec "${run[@]}" text
+fi
 EOF
   chmod 755 "$HOME/.local/bin/agent-job"
 
@@ -916,13 +925,14 @@ EOF
     fi
   done
 
-  local title schedule timeout tool kind launcher first
+  local title schedule timeout tool kind launcher program
   for name in $jobs; do
     schedule=$(jq -r --arg n "$name" '.jobs[] | select(.name == $n) | .schedule' "$JOBS_REGISTRY")
     systemd-analyze calendar "$schedule" >/dev/null 2>&1 || die "job $name: '$schedule' is not a systemd calendar time"
-    first=$(jq -r --arg n "$name" '.jobs[] | select(.name == $n) | .first // empty' "$JOBS_REGISTRY")
-    [[ -z $first ]] || jq -e --arg c "${first%% *}" '.tools[] | select(.kind == "command" and .command == $c)' "$TOOLS_REGISTRY" >/dev/null \
-      || die "job $name: '${first%% *}' looks for its work first, but it is no command in tools/registry.json"
+    for program in $(jq -r --arg n "$name" '.jobs[] | select(.name == $n) | (.first, .after) // empty | split(" ")[0]' "$JOBS_REGISTRY"); do
+      jq -e --arg c "$program" '.tools[] | select(.kind == "command" and .command == $c)' "$TOOLS_REGISTRY" >/dev/null \
+        || die "job $name runs '$program' before or after its agent, but that is no command in tools/registry.json"
+    done
     # The job as the runner reads it, with each tool resolved to how it is started here.
     local mcp='{}' commands='[]'
     for tool in $(jq -r --arg n "$name" '.jobs[] | select(.name == $n) | .tools[]' "$JOBS_REGISTRY"); do

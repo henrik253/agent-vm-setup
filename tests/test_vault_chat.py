@@ -112,7 +112,11 @@ class ChangesTests(unittest.TestCase):
         self.assertIn("vm2 codex, boat: painted it", text)
         self.assertLess(text.index("projects/boat.md"), text.index("projects/old.md"))
         self.assertNotIn("secretword", text)
+        self.assertIn("please do it", (self.vault / "a.md").read_text(), "the folder is up to date")
         self.assertEqual(output(changes.main)[0], 0)                                    # the news is still there for the agent
+        self.assertNotIn("GitHub lacks", run())
+        self.git(self.vault, "commit", "-q", "--allow-empty", "-m", "stayed here")
+        self.assertIn("~/vault has 1 commit that GitHub lacks", run())
         self.assertEqual(run("--hook", cwd=str(home / "agent-jobs/tidy")), "")
         (home / ".local/bin/agent-db").write_text("#!/bin/sh\nexit 1\n")
         self.git(self.vault, "remote", "set-url", "origin", str(home / "nowhere.git"))

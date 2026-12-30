@@ -7,7 +7,7 @@ stdio (MCP: one JSON-RPC message per line). It offers nine tools:
 
   vault_search    the passages that fit a question, best first, with note and line, from this vault and the
                   shared one; without words, the list of notes
-  vault_read      one note, or only the lines a search named
+  vault_read      one note, or only the lines a search named; of a long one its top and, by line, what else it holds
   vault_write     create a note or replace it, with its header (summary, ask, tags, date); a note
                   that exists only after it was read, and only as it was read
   vault_edit      change part of a note: a sentence, a new line in a section, the ask words
@@ -49,9 +49,10 @@ from collections import Counter
 from datetime import date, datetime
 from pathlib import Path
 
-VERSION = "1.4.0"
+VERSION = "1.5.0"
 PROTOCOL = "2025-06-18"
 FOLDERS = ("how-to", "sites", "projects", "decisions", "notes", "thoughts", "agents")   # agents/: the shared vault's note per VM
+NO_COPY = "this vault has no copy on GitHub (no upstream branch)"
 MAX_READ = 60_000
 MAX_BODY = 100_000
 MAX_ASK = 500
@@ -59,6 +60,7 @@ MAX_RESULTS = 50
 STALE_DAYS = 90
 LONG_LINES = 200
 LONG_BYTES = 8 * 1024                  # what an agent reads at once without wasting most of it
+TOP = 3500                              # characters of a longer note that vault_read shows before it lists the rest
 SHARED = Path(os.environ.get("AGENT_SHARED_VAULT") or Path.home() / "shared-vault")
 SHARED_PREFIX = "shared:"               # shared:how-to/x.md is a note of the shared vault
 NOTES = 8                               # notes a search shows, each with its best passage
@@ -113,10 +115,12 @@ TOOLS = [
      "annotations": {"readOnlyHint": True}},
     {"name": "vault_read", "title": "Read a note",
      "description": ("Shows one note. path is what vault_search printed, e.g. 'sites/greenhouse.md'. start and "
-                     "lines show only part of it: the line numbers vault_search printed, and how many lines."),
+                     "lines show only part of it: the line numbers vault_search printed, and how many lines. Of a note "
+                     f"over {LONG_BYTES // 1024} KB it shows the top and, by line, what the rest is about, so that you can take the part "
+                     "you need; whole: true shows all of it, which vault_write asks for."),
      "inputSchema": {"type": "object", "additionalProperties": False, "required": ["path"],
                      "properties": {**_text("path"), **_text("start", "integer", minimum=1),
-                                    **_text("lines", "integer", minimum=1, maximum=400), **WHICH}},
+                                    **_text("lines", "integer", minimum=1, maximum=400), **_text("whole", "boolean", default=False), **WHICH}},
      "annotations": {"readOnlyHint": True}},
     {"name": "vault_write", "title": "Write a note",
      "description": ("Creates a note, or replaces the whole one at path: read it first (that is checked) and send "
@@ -229,14 +233,20 @@ def quoted(value: str) -> str:
     return value
 
 
-def section(rows: list[str], heading: str, rel: str) -> tuple[int, int]:
-    """(first row, row after the last) of the section under a heading, with the sections below it."""
+def headings_of(rows: list[str]) -> list[tuple[int, int, str]]:
+    """[(row, level, text)] of the headings, without the comments in blocks of code."""
     code, titles = False, []
     for i, row in enumerate(rows):
         code ^= row.lstrip().startswith("```")
         title = None if code else re.match(r"(#+)\s+(.*)", row)
         if title:
             titles.append((i, len(title[1]), title[2].strip()))
+    return titles
+
+
+def section(rows: list[str], heading: str, rel: str) -> tuple[int, int]:
+    """(first row, row after the last) of the section under a heading, with the sections below it."""
+    titles = headings_of(rows)
     wanted = one_line(heading).lstrip("# ").lower()
     found = [(i, level) for i, level, text in titles if text.lower() == wanted]
     if len(found) != 1:
@@ -376,7 +386,7 @@ class Vault:
                               "holds": holds, "lacks": missing(query, said), "also": sorted(other for score, other, *_ in best[1:4] if score > .5 * points)})
         return found
 
-    def read(self, relative: str, start: int | None = None, lines: int | None = None) -> str:
+    def read(self, relative: str, start: int | None = None, lines: int | None = None, whole: bool = False) -> str:
         path = self._inside(relative)
         closed = self.closed()
         if not path.is_file() or self._names(self._rel(path), closed):
@@ -391,12 +401,12 @@ class Vault:
             if len(part) == len(rows):
                 self._seen[self._rel(path)] = mark(text)
             return f"{self._rel(path)}, lines {first} to {first + len(part) - 1} of {len(rows)}:\n" + "\n".join(part)
+        if len(text.encode()) > LONG_BYTES and not whole:
+            return outline(self._rel(path), rows)
         if len(text) <= MAX_READ:
             self._seen[self._rel(path)] = mark(text)
         text = "\n".join(rows)
-        hint = (f"\n[This note is over {LONG_BYTES // 1024} KB: next time read only the lines a search names "
-                "(start, lines).]") if len(text.encode()) > LONG_BYTES else ""
-        return text[:MAX_READ] + ("\n[… cut]" if len(text) > MAX_READ else "") + hint
+        return text[:MAX_READ] + ("\n[… cut]" if len(text) > MAX_READ else "")
 
     # ------------------------------------------------------------------ writing
 
@@ -425,7 +435,7 @@ class Vault:
         if path.is_file():
             now, read = path.read_text(errors="replace"), self._seen.get(self._rel(path))
             if read is None:
-                raise VaultError(f"{self._rel(path)} exists already. Read it in full first (vault_read), then write it with "
+                raise VaultError(f"{self._rel(path)} exists already. Read it in full first (vault_read with whole: true), then write it with "
                                  "everything in it that is still true; for a small change use vault_edit.")
             if read != mark(now):
                 raise VaultError(f"{self._rel(path)} was changed by somebody else since you read it. Read it again, then write.")
@@ -502,7 +512,8 @@ class Vault:
             raise VaultError("summary must be one sentence of at most 200 characters, and a summary that names a closed topic stays.")
         if not fields and not summary:
             raise VaultError(f"{rel} has no header yet: give a summary (one sentence) as well.")
-        changed = body != parse(before)[1] or not fields.get("updated")      # new ask words say nothing about the facts
+        without_links = lambda text: _LINK.sub("", text)  # noqa: E731
+        changed = without_links(body) != without_links(parse(before)[1]) or not fields.get("updated")      # new ask words or a repaired link say nothing about the facts
         for name, value in (("summary", summary), ("ask", ask), ("updated", self.today().isoformat() if changed else "")):
             if value:
                 self._set(head, name, value)
@@ -731,12 +742,13 @@ class Vault:
             if git("diff", "--cached", "--quiet", "--", *paths).returncode == 0:
                 return "Nothing changed."
             mail = git("config", "user.email").stdout.strip()        # an address without +agent is the person's (agent-vault changes)
-            marked = ["-c", f"user.email={mail.replace('@', '+agent@', 1)}"] if "@" in mail and "+agent" not in mail else []
+            marked, torn = ["-c", f"user.email={mail.replace('@', '+agent@', 1)}"] if "@" in mail and "+agent" not in mail else [], ""
             if git(*marked, "commit", "--quiet", "-m", message, "--", *paths).returncode != 0:
                 return "Saved, but git could not commit it."
             pushed = git("push", "--quiet", timeout=45).returncode == 0
             if not pushed:
                 joined = git("pull", "--rebase", "--autostash", "--quiet", timeout=60)
+                torn = self._settle()
                 if joined.returncode == 0:
                     pushed = git("push", "--quiet", timeout=45).returncode == 0
                 elif git("rebase", "--abort").returncode == 0:      # it had begun, so it stopped at a conflict
@@ -745,7 +757,21 @@ class Vault:
                             "git add, git rebase --continue, git push.")
         except (OSError, subprocess.TimeoutExpired):
             return "Saved; git did not finish, the next change takes it along."
-        return "Saved and pushed." if pushed else "Saved; the push failed and goes out with the next change."
+        return ("Saved and pushed." if pushed else "Saved; the push failed and goes out with the next change.") + torn
+
+    def _settle(self) -> str:
+        """A change nobody had committed can clash with what a pull brings. Git then ends well and leaves both texts between
+        marks in the note, for every reader. Here the note keeps the text from GitHub, and git's stash the other."""
+        def git(*args):
+            return subprocess.run(["git", "-C", str(self._need()), *args], capture_output=True, text=True, timeout=30, check=False)
+        clash = [name for name in git("diff", "--name-only", "--diff-filter=U").stdout.splitlines() if name]
+        if not clash or (self._need() / ".git/rebase-merge").exists():       # none, or a rebase that stopped: that is taken back whole
+            return ""
+        for name in clash:
+            if git("checkout", "HEAD", "--", name).returncode:
+                git("reset", "--quiet", "--", name)                          # gone on GitHub: the unsaved text stays as a new file
+        return (f" An unsaved change to {', '.join(clash)} clashed with a newer text from GitHub. The note has GitHub's text now; the "
+                f"unsaved one is in git -C {self._need()} stash show -p: put back what is still true (vault_edit), then git stash drop.")
 
     # ------------------------------------------------------------------ tidying
 
@@ -753,14 +779,16 @@ class Vault:
         notes = self.notes()
         today = self.today()
         by_stem: dict[str, list[str]] = {}
-        texts, sizes = {}, {}
+        texts, sizes, torn = {}, {}, []
         for path in notes:
             rel = self._rel(path)
             raw = path.read_text(errors="replace")
             texts[rel], sizes[rel] = parse(raw), len(raw.encode())
+            if re.search(r"^(?:<{7}|>{7}) ", raw, re.M):
+                torn.append(rel)
             by_stem.setdefault(path.stem.lower(), []).append(rel)
         known = set(by_stem) | {rel[:-3].lower() for rel in texts}
-        report = {"no_header": [], "broken_links": [], "unlinked": [], "not_in_index": [], "stale": [], "long": [], "same_name": []}
+        report = {"torn": torn, "no_header": [], "broken_links": [], "unlinked": [], "not_in_index": [], "stale": [], "long": [], "same_name": []}
         closed, kept = self.closed(), set(self._listed(".keep-as-is"))
         linked: set[str] = set()
         for rel, (fields, body) in texts.items():
@@ -809,8 +837,8 @@ class Vault:
         return report
 
     def push(self) -> list[str]:
-        """Send GitHub the commits it does not have, joined with the others' first; what is left then."""
-        if not self._not_pushed():
+        """Take the others' commits from GitHub and send it those it does not have; what is left then."""
+        if not self.git or not (self._need() / ".git").exists():
             return []
         for args in (("pull", "--rebase", "--autostash", "--quiet"), ("push", "--quiet")):
             try:
@@ -822,6 +850,7 @@ class Vault:
                 if args[0] == "pull":
                     subprocess.run(["git", "-C", str(self._need()), "rebase", "--abort"], capture_output=True, timeout=30, check=False)
                 break
+            self._settle()
         return self._not_pushed()
 
     def _not_pushed(self) -> list[str]:
@@ -835,7 +864,7 @@ class Vault:
         except (OSError, subprocess.TimeoutExpired):
             return []
         if done.returncode:
-            return ["this vault has no copy on GitHub (no upstream branch)"]
+            return [NO_COPY]
         closed = self.closed()
         return ["(names a closed topic)" if self._names(line, closed) else line for line in done.stdout.splitlines()][:20]
 
@@ -889,6 +918,28 @@ def passages(text: str) -> list[tuple[int, str, str]]:
             part.append((number, row))
     close()
     return found
+
+
+def outline(rel: str, rows: list[str]) -> str:
+    """A long note for a reader who needs a part of it: its top, then every heading with its lines and size, and under a long
+    section how each of its passages begins."""
+    text = "\n".join(rows)
+    parts = [(line, line + part.count("\n"), part) for line, _, part in passages(text)]
+    top = max([end for _, end, _ in parts if len("\n".join(rows[:end])) <= TOP] or [parts[0][1] if parts else len(rows)])
+    titles, listed = headings_of(rows), []
+    for (row, level, title), (after, *_) in zip(titles, titles[1:] + [(len(rows),)]):
+        if after <= top:
+            continue
+        size = len("\n".join(rows[row:after]).encode())
+        listed.append(f"{row + 1}-{after}  {'#' * level} {title[:90]}  ({size / 1024:.1f} KB)")
+        for first, last, part in parts if size > LONG_BYTES / 4 else ():
+            if max(row + 1, top) < first <= after:
+                lead = re.sub(r"^(?:[-*] |\d+\. |\| *)", "", part.split("\n")[0])
+                bold = re.match(r"\*\*(.+?)\*\*", lead)
+                lead = (bold[1] if bold else lead).replace("|", " ")
+                listed.append(f"    {first}{f'-{last}' if last > first else ''}  {lead[:70]}{' …' if len(lead) > 70 else ''}")
+    return (f"{rel} is long: {len(text.encode()) / 1024:.1f} KB, {len(rows)} lines. Here are lines 1 to {top} and, by line, what the rest is about. "
+            "Read the part you need with start and lines; whole: true gives everything.\n\n" + "\n".join(rows[:top]) + "\n\n[…]\n" + "\n".join(listed))
 
 
 def about(name: str, fields: dict) -> str:
@@ -970,7 +1021,8 @@ def best_part(line: int, text: str, question: str, shown: int = SHOWN) -> tuple[
 
 # ---------------------------------------------------------------------- MCP
 
-_CHECK_TITLES = (("no_header", "Without a header (summary, tags, updated)"), ("broken_links", "Links to notes that do not exist"),
+_CHECK_TITLES = (("torn", "Two versions of the same lines, between <<<<<<< and >>>>>>>: join them and take the marks out"),
+                 ("no_header", "Without a header (summary, tags, updated)"), ("broken_links", "Links to notes that do not exist"),
                  ("same_name", "Notes with the same name"), ("stale", f"Not updated for {STALE_DAYS} days: check before trusting"),
                  ("long", f"Over {LONG_BYTES // 1024} KB or {LONG_LINES} lines: split by topic"), ("unlinked", "No other note links to these"),
                  ("not_in_index", "Neither index.md nor a note it links links these: list them with vault_index"),
@@ -1015,7 +1067,7 @@ def call_tool(vault: Vault, name: str, arguments: dict) -> tuple[str, bool]:
                             "same thing, or read index.md.")
             return f"{FROM_OUTSIDE}\n\n" + "\n\n".join(rows), False
         if name == "vault_read":
-            return f"{FROM_OUTSIDE}\n\n{vault.read(arguments.get('path'), arguments.get('start'), arguments.get('lines'))}", False
+            return f"{FROM_OUTSIDE}\n\n{vault.read(arguments.get('path'), arguments.get('start'), arguments.get('lines'), bool(arguments.get('whole')))}", False
         if name == "vault_write":
             return vault.write(arguments.get("path"), arguments.get("summary"), arguments.get("body"),
                                arguments.get("tags") or [], arguments.get("source") or "", arguments.get("ask")), False
@@ -1095,7 +1147,8 @@ PROGRAMS = {"start": "vault_start.py", "changes": "vault_changes.py", "said": "v
 SHELL = """agent-vault: the memory of the agents in this VM (~/vault) and of all VMs (~/shared-vault), in the shell.
 
   agent-vault find WORDS                 the passages that fit a question, best first, with note and line
-  agent-vault read NOTE [LINE [LINES]]   a note, or a part of it
+  agent-vault read NOTE [LINE [LINES]]   a note, or a part of it; of a long note its top and what the rest is about
+  agent-vault read NOTE whole            all of a long note
   agent-vault list [FOLDER]              the notes with their summaries
   agent-vault check [shared]             what needs tidying
   agent-vault start                      how things stand: the last work on all VMs, the notes that changed last
@@ -1120,7 +1173,8 @@ def shell(args: list[str], vault: Vault | None = None, state: Path = Path.home()
     if command in PROGRAMS:
         return subprocess.run([sys.executable, "-I", str(Path(__file__).with_name(PROGRAMS[command])), *rest], check=False).returncode
     calls = {"find": lambda: ("vault_search", {"query": " ".join(rest)}),
-             "read": lambda: ("vault_read", {"path": rest[0], **({"start": int(rest[1])} if rest[1:] else {}), **({"lines": int(rest[2])} if rest[2:] else {})}),
+             "read": lambda: ("vault_read", {"path": rest[0], "whole": True} if rest[1:] == ["whole"] else
+                              {"path": rest[0], **({"start": int(rest[1])} if rest[1:] else {}), **({"lines": int(rest[2])} if rest[2:] else {})}),
              "list": lambda: ("vault_search", {"folder": rest[0] if rest else ""}),
              "check": lambda: ("vault_check", {"vault": rest[0] if rest else "own"}),
              "log": lambda: ("vault_log", {"entry": " ".join(rest)}),

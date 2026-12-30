@@ -307,9 +307,12 @@ def scan(days: int, root: Path, vaults: dict, now: datetime | None = None):
                         judge(call, turn, vaults.get(vault))
                     if whole and call["notes"]:
                         try:
-                            call["long"] = (vaults[vault] / call["notes"][0]).stat().st_size > NOTE_MAX
+                            sizes = {n: (vaults[vault] / n).stat().st_size for n in call["notes"]}
                         except (OSError, KeyError):
-                            call["long"] = False
+                            sizes = {}
+                        # Of a long note vault_read shows only the top, and a long answer is cut: neither is a whole read. A note may have grown since.
+                        whole = len(out.encode()) > min(.8 * sum(sizes.values()), NOTE_MAX * len(sizes))
+                        call["whole"] = {n: size for n, size in sizes.items() if whole and size > NOTE_MAX}
                     between.append((len(out), True))
                     context.append((call, requests))
                     turn.append(call)
@@ -323,8 +326,9 @@ def scan(days: int, root: Path, vaults: dict, now: datetime | None = None):
         c["kept"] = c["tokens"] * PRICE_READ * c["kept_for"] / 1e6
         c["units"] = c["entered"] + c["kept"]
         c["waste"] = c["units"] if c["why"] in ("found nothing", "missed", "read again") else 0.0
-        if not c["why"] and c.get("long") and c["tokens"] > PASSAGE:
-            c["why"], c["waste"] = "whole long note", c["units"] * (c["tokens"] - PASSAGE) / c["tokens"]
+        needed = PASSAGE * len(c["notes"])
+        if not c["why"] and c.get("whole") and c["tokens"] > needed:
+            c["why"], c["waste"] = "whole long note", c["units"] * (c["tokens"] - needed) / c["tokens"]
     return calls, ratio, len(measured)
 
 

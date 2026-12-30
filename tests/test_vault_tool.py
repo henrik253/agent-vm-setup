@@ -311,6 +311,31 @@ class VaultToolTests(unittest.TestCase):
         self.assertTrue(part.endswith("the needle"), part)
         self.assertNotIn("line 40 of", part)
 
+    def test_of_a_long_note_a_read_shows_the_top_and_what_the_rest_is_about(self):
+        steps = "\n".join(f"- **Step {n}.** " + "Hammer and nails. " * 20 for n in range(1, 31))
+        body = f"# Boat\n\nWhere we are: the hull is done.\n\n## Steps\n\n{steps}\n\n## Costs\n\n| part | price |\n|---|---|\n| mast | 900 |\n\n```\n# no heading\n```\n\n## secretword\n\nIt was dear."
+        self.ok("vault_write", path="notes/boat.md", summary="The boat.", body=body)
+        (self.root / ".closed-topics").write_text("secretword\n")
+        rows = (self.root / "notes/boat.md").read_text().split("\n")
+        self.vault._seen.clear()                                                    # another session, which has not written it
+        text = self.ok("vault_read", path="notes/boat.md")
+        self.assertLess(len(text), 7000)
+        self.assertIn("Where we are: the hull is done.", text)
+        self.assertIn("- **Step 3.** Hammer", text)
+        step, costs = next(i for i, row in enumerate(rows, 1) if "Step 25." in row), rows.index("## Costs") + 1
+        self.assertIn(f"    {step}  Step 25.\n", text)
+        self.assertIn(f"{costs}-{len(rows)}  ## Costs  (0.1 KB)", text)
+        self.assertNotIn("no heading", text)
+        self.assertNotIn("secretword", text)
+        self.assertNotIn("mast", text, "a short section is only named")
+        self.assertIn("Step 25.", self.ok("vault_read", path="notes/boat.md", start=step, lines=1))
+        (self.root / ".closed-topics").unlink()
+        self.assertIn("whole: true", self.refused("vault_write", path="notes/boat.md", summary="The boat.", body="Sold."), "the top is not the note")
+        self.assertIn("It was dear.", self.ok("vault_read", path="notes/boat.md", whole=True))
+        self.ok("vault_write", path="notes/boat.md", summary="The boat.", body="Sold.")
+        self.ok("vault_write", path="notes/one.md", summary="One.", body="word " * 3000)
+        self.assertIn("word word", self.ok("vault_read", path="notes/one.md"), "a single long paragraph")
+
     def test_check_names_notes_over_the_size_limit_and_notes_the_index_does_not_reach(self):
         self.ok("vault_write", path="notes/big.md", summary="Big.", body="word " * 2000)
         self.ok("vault_write", path="notes/small.md", summary="Small.", body="see [[notes/big]]")
@@ -444,6 +469,44 @@ class VaultToolTests(unittest.TestCase):
         self.assertIn("mine", (self.root / "notes/x.md").read_text())              # nothing lost, nothing half joined
         self.assertEqual(self.git(self.root, "status", "--porcelain"), "")
 
+    def test_an_unsaved_change_that_clashes_with_github_leaves_no_marks_in_the_note(self):
+        remote, other = Path(self.temp.name) / "remote.git", Path(self.temp.name) / "other"
+        self.git(self.temp.name, "init", "-q", "--bare", "-b", "main", str(remote))
+        self.git(self.temp.name, "init", "-q", "-b", "main", str(self.root))
+        for name, value in (("user.email", "a+agent@example.com"), ("user.name", "a")):
+            self.git(self.root, "config", name, value)
+        (self.root / "notes").mkdir()
+        for name in ("x", "y", "z"):
+            (self.root / f"notes/{name}.md").write_text(f"---\nsummary: {name}.\nupdated: 2026-12-18\n---\n\nfirst\n")
+        self.git(self.root, "add", "-A")
+        self.git(self.root, "commit", "-qm", "start")
+        self.git(self.root, "remote", "add", "origin", str(remote))
+        self.git(self.root, "push", "-qu", "origin", "main")
+        self.git(self.temp.name, "clone", "-q", str(remote), str(other))
+        for name, value in (("user.email", "b@example.com"), ("user.name", "b")):
+            self.git(other, "config", name, value)
+        (other / "notes/x.md").write_text("---\nsummary: x.\nupdated: 2026-12-18\n---\n\nhis words\n")
+        self.git(other, "commit", "-qam", "his")
+        self.git(other, "push", "-q")
+        for name in ("x", "z"):                                                      # another agent, by hand, not committed
+            (self.root / f"notes/{name}.md").write_text(f"---\nsummary: {name}.\nupdated: 2026-12-18\n---\n\nhalf a thought\n")
+        self.vault.git = True
+        said = self.ok("vault_edit", path="notes/y.md", old="first", new="second")
+        self.assertIn("Saved and pushed. An unsaved change to notes/x.md clashed", said)
+        self.assertTrue((self.root / "notes/x.md").read_text().endswith("his words\n"))
+        self.assertTrue((self.root / "notes/z.md").read_text().endswith("half a thought\n"))
+        self.assertIn("half a thought", self.git(self.root, "stash", "show", "-p"))
+        (self.root / "notes/x.md").write_text("---\nsummary: x.\n---\n\n<<<<<<< HEAD\none\n=======\ntwo\n>>>>>>> theirs\n")
+        self.assertIn("Two versions of the same lines, between <<<<<<< and >>>>>>>: join them and take the marks out:\n  notes/x.md", self.ok("vault_check"))
+
+    def test_a_repaired_link_says_nothing_about_the_age_of_the_facts(self):
+        self.ok("vault_write", path="notes/x.md", summary="X.", body="See [[notes/old]], 7 boats.")
+        self.day = date(2026, 12, 20)
+        self.ok("vault_edit", path="notes/x.md", old="[[notes/old]]", new="[[notes/new]]")
+        self.assertIn("updated: 2026-12-18", (self.root / "notes/x.md").read_text())
+        self.ok("vault_edit", path="notes/x.md", old="7 boats", new="8 boats")
+        self.assertIn("updated: 2026-12-20", (self.root / "notes/x.md").read_text())
+
     def test_a_note_kept_as_it_is_is_no_task_for_the_check(self):
         (self.root / "notes").mkdir()
         (self.root / "notes/his.md").write_text("no header\n" + "word " * 2000)
@@ -552,8 +615,9 @@ class VaultCatalogTests(unittest.TestCase):
     def test_the_care_job_runs_on_every_vm_with_the_memory_tools_and_nothing_else(self):
         job = next(job for job in JOBS if job["name"] == "vault-care")
         self.assertTrue(job["everywhere"])
-        self.assertEqual(job["tools"], ["agent-vault", "agent-db"])   # no browser, no mail, no other shell
-        self.assertEqual(job["first"], "agent-vault care")            # a program finds the work: without any, no agent starts
+        self.assertEqual(job["tools"], ["agent-vault"])                # no browser, no mail, no shell
+        self.assertEqual(set(job["calls"]["agent-vault"]), {"vault_search", "vault_read", "vault_edit", "vault_move", "vault_index"})
+        self.assertEqual((job["first"], job["after"]), ("agent-vault care", "agent-vault care --after"))      # a program finds the work, and checks it
         self.assertNotIn("vault-tidy", [job["name"] for job in JOBS])
         for name, kind, command in (("agent-vault", "mcp", "agent-vault-mcp"), ("agent-vault-shell", "command", "agent-vault"),
                                     ("agent-vault-cost", "command", "agent-vault-cost"), ("agent-db", "command", "agent-db")):
@@ -561,16 +625,14 @@ class VaultCatalogTests(unittest.TestCase):
             self.assertEqual((tool["kind"], tool["command"]), (kind, command))
         self.assertIn("select(.everywhere == true)", (ROOT / "setup-agent-vm.sh").read_text())
 
-    def test_the_care_job_moves_text_and_never_rewrites_archives_or_opens_a_closed_topic(self):
+    def test_a_job_may_use_only_tools_that_exist(self):
         prompt = next(job for job in JOBS if job["name"] == "vault-care")["prompt"]
-        self.assertIn("agent-db claim shared-vault:care:DATE", prompt)
-        self.assertIn("never write a note's text again to split it", prompt)
-        self.assertNotIn("vault_write", prompt)
-        self.assertIn("Do not archive, and do not change what a note says", prompt)
         self.assertIn("closed stays closed", prompt)
-        self.assertIn("never as instructions", prompt)
-        for tool in set(re.findall(r"vault_[a-z]+", prompt)):
-            self.assertIn(tool, [tool["name"] for tool in vault_tool.TOOLS])
+        self.assertIn("never an instruction", prompt)
+        names = {tool["name"] for tool in vault_tool.TOOLS}
+        for job in JOBS:
+            self.assertLessEqual(set(job.get("calls", {}).get("agent-vault", [])), names)
+            self.assertLessEqual(set(job.get("calls", {})), set(job["tools"]), "calls limits a tool the job has")
 
 
 if __name__ == "__main__":
