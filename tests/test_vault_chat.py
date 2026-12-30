@@ -78,6 +78,19 @@ class ChangesTests(unittest.TestCase):
         self.assertEqual(output(changes.main, "--days", "2")[0], 0)
         self.assertEqual(output(changes.main, "--days")[0], 1)
 
+    def test_text_nobody_had_committed_is_shown_and_not_called_the_persons(self):
+        output(changes.main)
+        (self.vault / "a.md").write_text("one\nperhaps his words\n")
+        self.git(self.vault, "commit", "-qam", "Unsaved text in a.md", "--author=unsaved text <vm+unsaved@example.com>")
+        self.git(self.vault, "push", "-q")
+        with unittest.mock.patch.object(start, "load", side_effect=lambda name: changes if name == "vault_changes" else load(name)):
+            self.assertEqual(start.written(self.vault), "Changed in ~/vault without a commit, by an agent that forgot or by the person in Obsidian: a.md. "
+                             "`agent-vault changes` shows it; commit what is not committed yet, and push.")
+        text = output(changes.main)[1]
+        self.assertIn("+perhaps his words", text)
+        self.assertIn("judge by the words", text)
+        self.assertNotIn("are the person's words", text)
+
     def test_commits_github_does_not_have_are_named(self):
         output(changes.main)
         (self.vault / "a.md").write_text("two\n")
@@ -115,6 +128,21 @@ class ChangesTests(unittest.TestCase):
         self.assertIn("please do it", (self.vault / "a.md").read_text(), "the folder is up to date")
         self.assertEqual(output(changes.main)[0], 0)                                    # the news is still there for the agent
         self.assertNotIn("GitHub lacks", run())
+        self.assertNotIn("without a commit", run(), "somebody is writing just now")
+        ago = datetime.now().timestamp() - 900
+        for name in ("old", "boat"):
+            os.utime(self.vault / f"projects/{name}.md", (ago, ago))
+        text = run()
+        self.assertNotIn("The person has written", text, "it can be an agent that forgot")
+        self.assertIn("Changed in ~/vault without a commit, by an agent that forgot or by the person in Obsidian: projects/boat.md, projects/old.md. `agent-vault changes` shows it", text)
+        state = home / ".local/state/vault-care/state.json"
+        state.parent.mkdir(parents=True)
+        today, before = f"{datetime.now():%Y-%m-%d}", f"{datetime.now() - timedelta(days=5):%Y-%m-%d}"
+        for says, more in (("left 2 things it could not settle: `agent-vault care --last`", {"left": 2}), ("", {"left": 0}), ("", {"left": 2, "ran": before}),
+                           ("went wrong 2 times in a row", {"failed": 2}), (f"has not run since {before}", {"left": 2, "looked": before})):
+            state.write_text(json.dumps({"ran": today, "looked": today, **more}))
+            line = next((line for line in run().splitlines() if line.startswith("The nightly care")), "")
+            self.assertEqual((says in line, bool(line)), (True, bool(says)), more)
         self.git(self.vault, "commit", "-q", "--allow-empty", "-m", "stayed here")
         self.assertIn("~/vault has 1 commit that GitHub lacks", run())
         self.assertEqual(run("--hook", cwd=str(home / "agent-jobs/tidy")), "")
@@ -140,6 +168,16 @@ class ChangesTests(unittest.TestCase):
         data = json.loads(first)
         self.assertEqual([entry["hooks"][0]["command"] for entry in data["hooks"]["SessionStart"]], ["mine", start.COMMAND])
         self.assertEqual((data["theme"], data["hooks"]["Stop"], file.stat().st_mode & 0o777), ("dark", [{"hooks": []}], 0o600))
+        mine = {"type": "command", "command": "~/bin/agent-vault-cost >>x"}
+        old = {"type": "command", "command": 'exec "$HOME/.local/bin/agent-vault" start --hook', "timeout": 5}
+        file.write_text(json.dumps({"hooks": {"SessionStart": [{"matcher": "clear", "hooks": [mine, old]}, {"hooks": [old]}]}}))
+        start.install(file)
+        ours = {"type": "command", "command": start.COMMAND, "timeout": 24}
+        self.assertEqual(json.loads(file.read_text())["hooks"]["SessionStart"], [{"matcher": "clear", "hooks": [mine]}, {"hooks": [ours]}], "only our own hook is replaced")
+        for text in ("", '{"hooks": null}', '{"hooks": {"SessionStart": null}}'):
+            file.write_text(text)
+            start.install(file)
+            self.assertEqual(json.loads(file.read_text())["hooks"]["SessionStart"], [{"hooks": [ours]}])
 
 
 class SaidTests(unittest.TestCase):
@@ -158,7 +196,7 @@ class SaidTests(unittest.TestCase):
                 {"type": "attachment", "timestamp": ago(2), "attachment": {"type": "queued_command", "prompt": "and the door"}},
                 {"type": "assistant", "timestamp": ago(1), "isSidechain": True, "message": {"content": "a helper"}}]
         (self.base / "chat.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows))
-        for name, value in (("SESSIONS", self.base), ("VAULT", self.base), ("KEPT", self.base / "state/said")):
+        for name, value in (("SESSIONS", self.base), ("VAULT", self.base / "none"), ("SHARED", self.base), ("KEPT", self.base / "state/said")):
             patch = unittest.mock.patch.object(said, name, value)
             patch.start()
             self.addCleanup(patch.stop)

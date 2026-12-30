@@ -4,6 +4,7 @@ import contextlib
 import importlib.util
 import io
 import json
+import multiprocessing
 import re
 import subprocess
 import tempfile
@@ -113,19 +114,22 @@ class VaultToolTests(unittest.TestCase):
         self.ok("vault_read", path="sites/token.md")
         self.assertIn("left out", self.ok("vault_write", path="sites/token.md", summary="Token.", body="new"))
         self.assertNotIn("ghp_", (self.root / "sites/token.md").read_text())
-        (self.root / "sites/block.md").write_text("---\nsummary: Old.\nask: >-\n  words on the next line\n---\n\nold\n")
+        (self.root / "sites/block.md").write_text("---\nsummary: Old.\nask: >-\n  words on\n  the next line\ntags:\n  - site\n  - \"two\"\n---\n\nold\n")
         self.ok("vault_read", path="sites/block.md")
         self.ok("vault_write", path="sites/block.md", summary="Block.", body="new")
-        self.assertNotIn("ask:", (self.root / "sites/block.md").read_text())
+        self.assertIn("\nask: words on the next line\ntags: [site, two]\n", (self.root / "sites/block.md").read_text(), "as Obsidian writes them")
 
-    def test_only_the_tools_own_header_lines_are_written(self):
+    def test_of_a_replaced_header_the_tools_own_fields_stay_and_the_others_are_named(self):
         (self.root / "projects").mkdir()
-        (self.root / "projects/plan.md").write_text("---\nsummary: Old.\nstatus: waiting for Henrik\napi-token: ghp_" + "e" * 36
-                                                     + "\nsource: >-\n  https://example.com/docs/page\nSummary: Stale.\n---\n\nold body\n")
+        (self.root / "projects/plan.md").write_text("---\nsummary: Old.\nstatus: waiting for somebody\napi-token: ghp_" + "e" * 36
+                                                     + "\nsource: >-\n  https://example.com/docs/page\ntags: [plan]\nSummary: Stale.\n---\n\nold body\n")
         self.ok("vault_read", path="projects/plan.md")
-        self.ok("vault_write", path="projects/plan.md", summary="New.", body="new body", ask="the plan")
+        said = self.ok("vault_write", path="projects/plan.md", summary="New.", body="new body", ask="the plan")
+        self.assertIn("Its old header also had status, api-token, Summary: left out.", said)
         self.assertEqual((self.root / "projects/plan.md").read_text(),
-                         "---\nsummary: New.\nask: the plan\ntags: []\nupdated: 2026-12-18\n---\n\nnew body\n")
+                         "---\nsummary: New.\nask: the plan\ntags: [plan]\nupdated: 2026-12-18\nsource: https://example.com/docs/page\n---\n\nnew body\n")
+        self.ok("vault_write", path="projects/plan.md", summary="New.", body="new body", tags="one, two words, three", source="own experience")
+        self.assertIn("\ntags: [one, three]\nupdated: 2026-12-18\nsource: own experience\n", (self.root / "projects/plan.md").read_text())
 
     def test_header_values_stay_valid_yaml_and_gain_no_quotes(self):
         self.ok("vault_write", path="notes/next.md", summary="What next: deploy or wait.", body="x",
@@ -167,9 +171,12 @@ class VaultToolTests(unittest.TestCase):
         self.assertNotIn("link.md", self.ok("vault_search"))
 
     def test_text_shaped_like_a_secret_is_refused(self):
-        for body in ("token ghp_" + "a" * 36, "mongodb://vm:hunter2hunter2@192.0.2.1/agents", "-----BEGIN OPENSSH PRIVATE KEY-----"):
+        for body in ("token ghp_" + "a" * 36, "mongodb://vm:hunter2hunter2@192.0.2.1/agents", "-----BEGIN OPENSSH PRIVATE KEY-----", "password: hunter2-Xy9!",
+                     "AWS_SECRET_ACCESS_KEY=" + "wJ4r" * 10, "the token is `token`: " + "a1b2c3d4" * 3, "AIza" + "Sy4_" * 9, "tskey-auth-" + "k1" * 9, "GOCSPX-" + "x" * 24):
             text = self.refused("vault_write", path="notes/x.md", summary="s", body=body)
             self.assertNotIn(body, text)
+        for body in ("password: <the word from the letter>", "mongodb://USER:PASSWORD@HOST/agents", "Token: 3 hours, then sign in again", "password: see [[sites/accounts]]", "PASSWORD=$DB_PASSWORD1"):
+            self.ok("vault_write", path="notes/how.md", summary="s", body=body)
         self.refused("vault_log", entry="key sk-" + "b" * 30)
         self.assertFalse((self.root / "notes/x.md").exists())
 
@@ -193,6 +200,16 @@ class VaultToolTests(unittest.TestCase):
         self.refused("vault_archive", path="index.md", reason="x")
         self.refused("vault_archive", path="archive/old.md", reason="x")
         self.refused("vault_archive", path="sites/missing.md", reason="x")
+        header = "---\nsummary: Again.\ntags:\n  - site\nask: >-\n  one\n  two\nowner: somebody\n---\n"
+        for folder in ("sites", "notes", "projects"):
+            (self.root / folder).mkdir(exist_ok=True)
+            (self.root / folder / "old.md").write_text(f"{header}\n{folder}\n")
+        self.refused("vault_archive", path="sites/old.md", reason="the key was ghp_" + "a" * 36)
+        for folder in ("sites", "notes", "projects"):
+            self.ok("vault_archive", path=f"{folder}/old.md", reason="again")
+        self.assertEqual(sorted(path.name for path in (self.root / "archive").iterdir()), ["old-2026-12-18-2.md", "old-2026-12-18-3.md", "old-2026-12-18.md", "old.md"])
+        self.assertEqual((self.root / "archive/old-2026-12-18.md").read_text(),
+                         header.replace("somebody\n", "somebody\narchived: \"2026-12-18: again\"\nwas: sites/old.md\n") + "\nsites\n", "its header stays as it was")
 
     def test_check_names_what_needs_tidying(self):
         self.assertIn("Nothing needs tidying", self.ok("vault_check"))
@@ -427,9 +444,7 @@ class VaultToolTests(unittest.TestCase):
         self.ok("vault_edit", path="projects/app.md", new="- two users", under="## state")
         self.ok("vault_edit", path="projects/app.md", new="| c | d |", under="Traps")
         self.ok("vault_edit", path="projects/app.md", new="A last word.")
-        self.assertIn("several lines", self.refused("vault_edit", path="projects/app.md", add_ask="phone"))
-        self.ok("vault_edit", path="projects/app.md", ask="app, words", summary="The app: state and traps.")
-        self.ok("vault_edit", path="projects/app.md", add_ask="phone, slow start")
+        self.ok("vault_edit", path="projects/app.md", add_ask="phone, slow start", summary="The app: state and traps.")
         self.assertEqual((self.root / "projects/app.md").read_text(),
             "---\nsummary: \"The app: state and traps.\"\nask: app, words, phone, slow start\nstatus: live\nupdated: 2026-12-18\n---\n\n# App\n\n## State\n\n"
             "- online since June\n- the secretword part\n- two users\n\n## Traps\n\n| what | why |\n|---|---|\n| a | b |\n| c | d |\n\n"
@@ -494,6 +509,7 @@ class VaultToolTests(unittest.TestCase):
         self.vault.git = True
         said = self.ok("vault_edit", path="notes/y.md", old="first", new="second")
         self.assertIn("Saved and pushed. An unsaved change to notes/x.md clashed", said)
+        self.assertIn("Unsaved text:\n  Text that nobody had committed lies in git's stash (1)", self.ok("vault_check"))
         self.assertTrue((self.root / "notes/x.md").read_text().endswith("his words\n"))
         self.assertTrue((self.root / "notes/z.md").read_text().endswith("half a thought\n"))
         self.assertIn("half a thought", self.git(self.root, "stash", "show", "-p"))
@@ -579,8 +595,10 @@ class VaultToolTests(unittest.TestCase):
         self.assertIn("notes/boat.md:10  (Boat)\n- the anchor chain has thirty links\n", found)
         self.assertIn("notes/boat.md:9  (Boat)\n- the anchor is rusty\nalso line 10\n", self.ok("vault_search", query="anchor"))
         self.assertNotIn("has nothing on", found)
-        weak = self.ok("vault_search", query="anchor windlass motor voltage")
-        self.assertIn("The best passage has nothing on: windlass, motor, voltage.", weak)
+        self.assertTrue(self.ok("vault_search", query="thirty links of the anchor chain, Zoë?").endswith("\n\nIn no note at all: zoë."), "a good answer, but nobody knows her")
+        weak = self.ok("vault_search", query="anchor windlass motor on the door")
+        self.assertIn("In no note at all: windlass, motor. If none of these answers the question in other words", weak)
+        self.assertIn("In no note at all: windlass. The best passage has nothing on: chain, sail.", self.ok("vault_search", query="house door chain sail windlass"))
         listed = {tool["name"]: tool.get("_meta", {}) for tool in vault_tool.TOOLS}
         self.assertEqual([name for name, meta in listed.items() if meta.get("anthropic/alwaysLoad")], ["vault_search", "vault_read"], "known from the start")
         self.assertEqual(self.ok("vault_search", query="house").split("\n\n")[1].split(":")[0], "notes/house.md")   # by its name
@@ -607,6 +625,149 @@ class VaultToolTests(unittest.TestCase):
         for wrong in (("find",), ("read",), ("nonsense",), ("call", "vault_edit", "no json"), ("read", "notes/kettle.md", "x")):
             self.assertEqual(run(*wrong)[0], 1, wrong)
 
+    def test_every_note_that_is_there_can_be_read_and_changed_also_by_the_name_a_link_has(self):
+        for name, text in (("README.md", "# The vault\n\nWaiting: the plan.\n"), ("Ideas/Über mich (2).md", "I sail.\n"), ("notes/boat.md", "---\nsummary: B.\n---\n\nx\n"),
+                           ("tools/howto.md", "sail program\n"), ("CLAUDE.md", "rules\n"), ("archive/gone.md", "x\n"), ("log/2026-11.md", "- x\n")):
+            (self.root / name).parent.mkdir(exist_ok=True)
+            (self.root / name).write_text(text)
+        found = self.ok("vault_search", query="sail")
+        self.assertIn("Ideas/Über mich (2).md:1", found, "a folder of the person's own")
+        self.assertNotIn("tools/howto.md", found)
+        self.ok("vault_edit", path="Ideas/Über mich (2).md", old="sail", new="row")
+        self.ok("vault_edit", path="README.md", old="Waiting: the plan.", new="Waiting: nothing.")
+        self.assertEqual((self.root / "README.md").read_text(), "# The vault\n\nWaiting: nothing.\n", "and gets no header")
+        self.ok("vault_read", path="notes/boat")
+        self.ok("vault_edit", path="[[notes/boat]]", new="y")
+        self.assertIn("has no header yet", self.refused("vault_edit", path="notes/plain.md", new="y") if (self.root / "notes/plain.md").write_text("plain\n") else "")
+        for path in ("CLAUDE.md", "archive/gone.md", "log/2026-11.md"):
+            self.assertIn("stays as it is", self.refused("vault_edit", path=path, new="y"))
+        self.assertIn("no name for a new note", self.refused("vault_write", path="Ideas/New.md", summary="s", body="b"))
+
+    def test_a_note_is_written_whole_or_not_at_all(self):
+        self.ok("vault_write", path="notes/x.md", summary="X.", body="one")
+        before = (self.root / "notes/x.md").read_text()
+        self.assertIn("half a character", self.refused("vault_edit", path="notes/x.md", new="cut \ud83d"))
+        with unittest.mock.patch.object(Path, "replace", side_effect=OSError(28, "No space left on device")):
+            self.refused("vault_edit", path="notes/x.md", new="two")
+        self.assertEqual((self.root / "notes/x.md").read_text(), before)
+
+    def test_text_between_two_rules_is_no_header(self):
+        (self.root / "notes").mkdir()
+        (self.root / "notes/list.md").write_text("---\nBuy: bread first\n\n- call the bank\n---\n\nsecond part\n")
+        self.ok("vault_edit", path="notes/list.md", new="- and the harbour", summary="A list.")
+        self.assertEqual((self.root / "notes/list.md").read_text(), "---\nsummary: A list.\nupdated: 2026-12-18\n---\n\n---\nBuy: bread first\n\n- call the bank\n---\n\n"
+                         "second part\n\n- and the harbour\n")
+
+    def test_a_block_of_code_is_moved_whole_whatever_its_marks(self):
+        body = "# T\n\nTop.\n\n```see this```\n\n## One\n\n~~~bash\n## no heading\nrun\n~~~\n\n## Two of them\n\nx"
+        self.ok("vault_write", path="notes/t.md", summary="T.", body=body)
+        rows = (self.root / "notes/t.md").read_text().split("\n")
+        self.assertIn("block of code", self.refused("vault_move", path="notes/t.md", start=rows.index("run") + 1, lines=1, to="notes/p.md", summary="P."))
+        self.ok("vault_move", path="notes/t.md", headings="One", to="notes/p.md", summary="P.")
+        self.assertTrue((self.root / "notes/p.md").read_text().endswith("---\n\n## One\n\n~~~bash\n## no heading\nrun\n~~~\n"))
+        self.assertEqual((self.root / "notes/t.md").read_text().split("---\n\n")[1], "# T\n\nTop.\n\n```see this```\n\nMore in [[notes/p]]: P.\n\n## Two of them\n\nx\n")
+        self.ok("vault_edit", path="notes/t.md", under="two of", new="y")                  # the first words of a heading are enough
+
+    def test_what_the_person_closed_in_one_vault_is_closed_in_both(self):
+        shared = Path(self.temp.name) / "shared-vault"
+        (shared / "notes").mkdir(parents=True)
+        self.vault.shared_root = shared
+        (self.root / ".closed-topics").write_text("secretword\n")
+        (shared / ".closed-topics").write_text("otherword\n")
+        (shared / "notes/plan.md").write_text("---\nsummary: The secretword plan.\n---\n\n# Plan\n\nboats are open\n\n## The secretword part\n\nboats cost 500\n\n### deeper\n\nmore\n\n## Rest\n\nboats again\n")
+        for text in (self.ok("vault_search", query="boats cost"), self.ok("vault_search"), self.ok("vault_read", path="shared:notes/plan.md"),
+                     self.refused("vault_edit", path="shared:notes/plan.md", new="x", under="nowhere")):
+            self.assertNotIn("secretword", text)
+            self.assertNotIn("500", text)
+        self.assertIn("boats again", self.ok("vault_read", path="shared:notes/plan.md"))
+        self.refused("vault_write", path="notes/mine.md", summary="s", body="the otherword matter")
+
+    def on_github(self):
+        """The vault as a repo with a copy on "GitHub", and a second VM's clone of it."""
+        remote, other = Path(self.temp.name) / "remote.git", Path(self.temp.name) / "other"
+        subprocess.run(["git", "init", "--quiet", "--bare", "-b", "main", str(remote)], check=True)
+        self.repo(self.root)
+        (self.root / "notes").mkdir()
+        (self.root / "notes/x.md").write_text("---\nsummary: X.\nupdated: 2026-12-01\n---\n\n" + "".join(f"fact {n}\n\n" for n in range(20)))
+        self.git(self.root, "add", "-A"), self.git(self.root, "commit", "-qm", "start"), self.git(self.root, "remote", "add", "origin", str(remote))
+        self.git(self.root, "push", "-qu", "origin", "main"), self.git(self.root, "clone", "-q", str(remote), str(other))
+        self.git(other, "config", "user.email", "b+agent@example.com"), self.git(other, "config", "user.name", "b")
+        self.vault.git = True
+        return other
+
+    def test_sessions_that_save_at_the_same_time_lose_nothing(self):
+        self.on_github()
+
+        def session(name):
+            vault = vault_tool.Vault(self.root, today=lambda: self.day)
+            for n in range(4):
+                vault_tool.call_tool(vault, "vault_write", {"path": f"notes/{name}-{n}.md", "summary": "s", "body": f"text {name} {n}"})
+                vault_tool.call_tool(vault, "vault_edit", {"path": "notes/x.md", "new": f"line {name} {n}"})
+        sessions = [multiprocessing.get_context("fork").Process(target=session, args=(name,)) for name in ("a", "b", "c")]
+        for one in sessions:
+            one.start()
+        for one in sessions:
+            one.join()
+        self.assertEqual(self.git(self.root, "status", "--porcelain", "-b"), "## main...origin/main\n")
+        said = self.git(self.root, "grep", "-h", "-e", "^line", "-e", "^text", "HEAD")
+        self.assertEqual(sorted(said.split("\n")[:-1]), sorted(f"{kind} {name} {n}" for kind in ("line", "text") for name in "abc" for n in range(4)))
+
+    def test_nothing_is_saved_into_versions_that_somebody_is_joining(self):
+        other = self.on_github()
+        (other / "notes/x.md").write_text("theirs\n")
+        self.git(other, "commit", "-qam", "theirs"), self.git(other, "push", "-q")
+        self.assertIn("another change to the same lines", self.ok("vault_edit", path="notes/x.md", old="fact 3", new="ours"))
+        subprocess.run(["git", "-C", str(self.root), "pull", "-q", "--rebase"], capture_output=True, check=False)       # the advice, half done
+        said = self.refused("vault_write", path="notes/new.md", summary="s", body="b")
+        self.assertIn("Nothing was saved. Somebody has been joining two versions", said)
+        self.assertFalse((self.root / "notes/new.md").exists())
+        self.assertIn("Somebody has been joining", self.vault.push()[0])
+        self.assertIn("Somebody has been joining", self.ok("vault_check"))
+        (self.root / "notes/x.md").write_text("theirs and ours\n")
+        self.git(self.root, "add", "-A"), self.git(self.root, "-c", "core.editor=true", "rebase", "--continue")
+        self.assertIn("Saved and pushed", self.ok("vault_write", path="notes/new.md", summary="s", body="b"))
+        self.git(other, "pull", "-q")
+        self.assertEqual((other / "notes/x.md").read_text(), "theirs and ours\n")
+
+    def test_what_git_could_not_commit_goes_with_the_next_change(self):
+        self.on_github()
+        lock = self.root / ".git/index.lock"
+        lock.touch()                                                                              # as a git that was killed leaves it
+        with unittest.mock.patch.object(vault_tool.time, "sleep"):
+            said = self.ok("vault_edit", path="notes/x.md", new="late")
+        self.assertIn("The text is in the file, but git could not commit it", said)
+        self.assertIn("index.lock", said)
+        lock.unlink()
+        self.ok("vault_log", entry="Something else")
+        self.assertEqual(sorted(self.git(self.root, "show", "--name-only", "--format=", "HEAD").split()), ["log/2026-12.md", "notes/x.md"])
+        with unittest.mock.patch.object(vault_tool.Vault, "_commit", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.vault.edit("notes/x.md", new="the session was killed here")
+        self.assertEqual(self.vault.push(), [], "the nightly care takes it along")
+        self.assertIn("the session was killed here", self.git(self.root, "show", "origin/main:notes/x.md"))
+        self.assertEqual(self.git(self.root, "status", "--porcelain"), "")
+
+    def test_what_somebody_had_not_committed_stays_apart_from_the_agents_change(self):
+        self.on_github()
+        note = self.root / "notes/x.md"
+        note.write_text(note.read_text() + "Please stop, I decided that today.\n")
+        with unittest.mock.patch.dict(vault_tool.os.environ, {"GIT_AUTHOR_NAME": "vault-care"}):
+            self.assertIn("somebody is writing in notes/x.md", self.refused("vault_edit", path="notes/x.md", old="fact 3", new="fact three"))
+        self.ok("vault_edit", path="notes/x.md", old="fact 3", new="fact three")
+        self.assertEqual(self.git(self.root, "log", "-2", "--format=%an, %ae: %s").split("\n")[:2],
+                         ["Test, test+agent@example.com: Edit notes/x.md", "unsaved text, test+unsaved@example.com: Unsaved text in notes/x.md"])
+        self.assertIn("+Please stop", self.git(self.root, "show", "HEAD~1"))
+        self.assertNotIn("Please stop, I", self.git(self.root, "show", "-U0", "HEAD"))
+
+    def test_two_vms_change_one_shared_note_on_different_days(self):
+        other = self.on_github()
+        self.vault.shared_root, self.vault.own_root = self.root, Path(self.temp.name) / "none"
+        there = vault_tool.Vault(other, today=lambda: date(2026, 12, 20), git=True, shared=other)
+        self.assertIn("Saved and pushed", vault_tool.call_tool(there, "vault_edit", {"path": "notes/x.md", "old": "fact 3\n", "new": "fact three\n"})[0])
+        self.assertIn("Saved and pushed", self.ok("vault_edit", path="notes/x.md", old="fact 17", new="fact seventeen"), "it takes the other's text first")
+        text = self.git(self.root, "show", "origin/main:notes/x.md")
+        self.assertIn("fact three\n", text)
+        self.assertIn("fact seventeen\n", text)
+
     def test_a_vm_without_a_vault_is_told_how_to_get_one(self):
         missing = vault_tool.Vault(Path(self.temp.name) / "none", git=False)
         text, failed = vault_tool.call_tool(missing, "vault_search", {})
@@ -620,7 +781,7 @@ class VaultCatalogTests(unittest.TestCase):
         self.assertTrue(job["everywhere"])
         self.assertEqual(job["tools"], ["agent-vault"])                # no browser, no mail, no shell
         self.assertEqual(set(job["calls"]["agent-vault"]), {"vault_search", "vault_read", "vault_edit", "vault_move", "vault_index"})
-        self.assertEqual((job["first"], job["after"]), ("agent-vault care", "agent-vault care --after"))      # a program finds the work, and checks it
+        self.assertEqual((job["first"], job["after"]), ("agent-vault care --begin", "agent-vault care --after"))      # a program finds the work, and checks it
         self.assertNotIn("vault-tidy", [job["name"] for job in JOBS])
         for name, kind, command in (("agent-vault", "mcp", "agent-vault-mcp"), ("agent-vault-shell", "command", "agent-vault"),
                                     ("agent-vault-cost", "command", "agent-vault-cost"), ("agent-db", "command", "agent-db")):

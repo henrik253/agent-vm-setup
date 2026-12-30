@@ -10,7 +10,7 @@ files, because a long chat gets summarized, and a wish or a promise can get lost
   agent-vault said --keep                    add what is new to this machine's own record (the nightly care does it)
 
 Only words: no output of tools, no thinking, no automatic notices. Times are those of this machine. Lines that name a topic
-the person has closed (.closed-topics in the vault) are left out.
+the person has closed (.closed-topics in either vault) are left out.
 
 Claude Code deletes its session files after 30 days. The record in ~/.local/state/agent-vault/said keeps the words, one small
 file a month, readable for this user only and never sent anywhere; --all-chats looks there too. Not in it: lines that give a
@@ -31,6 +31,7 @@ from pathlib import Path
 
 SESSIONS = Path.home() / ".claude/projects" / str(Path.home() / "workspace").replace("/", "-")   # Claude Code's folder for ~/workspace
 VAULT = Path(os.environ.get("AGENT_VAULT") or Path.home() / "vault")
+SHARED = Path(os.environ.get("AGENT_SHARED_VAULT") or Path.home() / "shared-vault")
 KEPT = Path.home() / ".local/state/agent-vault/said"
 KEPT_LENGTH = 4000                        # characters of one message in the record
 SECRET = re.compile(r"\b(pass(word|wort|code|phrase)|pwd|pin|secret|api[ _-]?key|token)\b[^\n]{0,30}?(:|=|\bis\b|\bist\b)", re.I)
@@ -98,10 +99,13 @@ def talk(lines, since: dt.datetime) -> list[tuple[dt.datetime, str, str]]:
 
 
 def closed_words() -> list[str]:
-    try:
-        rows = (VAULT / ".closed-topics").read_text(errors="replace").splitlines()
-    except OSError:
-        return []
+    """What the person has closed in either vault."""
+    rows = []
+    for vault in (VAULT, SHARED):
+        try:
+            rows += (vault / ".closed-topics").read_text(errors="replace").splitlines()
+        except OSError:
+            pass
     return [row.strip().lower() for row in rows if row.strip() and not row.lstrip().startswith("#")]
 
 

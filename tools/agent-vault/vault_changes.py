@@ -7,9 +7,10 @@ wakes them with it.
   agent-vault changes --days 7     all of the person's changes of the last 7 days; remembers nothing
   agent-vault changes --wait 6900  waits (looks every minute) and ends as soon as there is something new
 
-The person's changes are the commits whose author is not an agent (agents commit with "+agent" in their address), and files
-that were changed in the folder on this machine more than ten minutes ago without a commit. "--wait" remembers nothing, so
-that no change is lost when nobody reads its output: run the command without "--wait" afterwards.
+The person's changes are the commits whose author is not an agent (agents commit with "+agent" in their address). Text that
+nobody committed is shown too, and may be the person's or an agent's that forgot: files changed in the folder on this machine
+more than ten minutes ago, and commits by "unsaved text", which the memory tool makes before it changes such a file. "--wait"
+remembers nothing, so that no change is lost when nobody reads its output: run the command without "--wait" afterwards.
 A topic the person has closed (.closed-topics in the vault) is named by its number of files only.
 Exit code: 0 = something new, 3 = nothing new, 1 = GitHub cannot be reached.
 """
@@ -21,7 +22,7 @@ import sys
 import time
 from pathlib import Path
 
-AGENT = "+agent"
+AGENT, UNSAVED = "+agent", "unsaved text"         # in an agent's address; the author of what nobody had committed (agent_vault.py)
 LONGEST = 250                                  # lines of one change
 OWN = Path(os.environ.get("AGENT_VAULT") or Path.home() / "vault")
 SHARED = Path(os.environ.get("AGENT_SHARED_VAULT") or Path.home() / "shared-vault")
@@ -30,10 +31,12 @@ SHARED = Path(os.environ.get("AGENT_SHARED_VAULT") or Path.home() / "shared-vaul
 class Changes:
     def __init__(self, root: Path, patience: int = 60):
         self.root, self.seen_file, self.patience = root, root / ".git" / "agents-have-seen", patience
-        try:
-            rows = (root / ".closed-topics").read_text(errors="replace").splitlines()
-        except OSError:
-            rows = []
+        rows = []
+        for one in (OWN, SHARED):                      # closed in one vault is closed in both
+            try:
+                rows += (one / ".closed-topics").read_text(errors="replace").splitlines()
+            except OSError:
+                pass
         self.closed = [row.strip().lower() for row in rows if row.strip() and not row.lstrip().startswith("#")]
 
     def git(self, *args: str) -> str:
@@ -96,9 +99,12 @@ class Changes:
         if disk:
             print("== Changed in the folder on this machine without a commit (the person in Obsidian, or an agent that forgot): " + ", ".join(disk))
             print(f"   Look with: git -C {self.root} diff; then commit it.\n")
-        if found:
-            print("These are the person's words. Before you act on one, claim it (another agent may see it too):")
-            print(f"  agent-db claim {self.root.name}:{found[-1][0][:7]}")
+        if any(who == UNSAVED for _, _, who, _ in found):
+            print("A commit by \"unsaved text\" is the person's (written in Obsidian on this machine) or an agent's that forgot to commit: judge by the words.\n")
+        words = [sha for sha, _, who, _ in found if who != UNSAVED]
+        if words:
+            print("The other commits are the person's words. Before you act on one, claim it (another agent may see it too):")
+            print(f"  agent-db claim {self.root.name}:{words[-1][:7]}")
             print("Answer in the same note, in a line that starts with 🤖, and commit.")
 
     def catch_up(self) -> None:
@@ -131,7 +137,7 @@ def main(args: list[str]) -> int:
                 except (RuntimeError, subprocess.TimeoutExpired):
                     continue                       # no network for a moment: try again
                 if found or disk:
-                    print(f"The person changed {vault.root.name}: {len(found)} commits, {len(disk)} files without a commit. Now run: agent-vault changes")
+                    print(f"New in {vault.root.name}: {len(found)} commits, {len(disk)} files without a commit. Now run: agent-vault changes")
                     return 0
             time.sleep(60)
         return 3
