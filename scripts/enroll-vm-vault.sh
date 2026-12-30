@@ -11,9 +11,12 @@
 #
 # Re-runnable. On a VM that was installed anew, it fetches the vault that is on GitHub.
 #
-# Usage: enroll-vm-vault.sh [VM_NAME]      (VM_NAME defaults to the hostname)
+# Usage: enroll-vm-vault.sh [--rules] [VM_NAME]      (VM_NAME defaults to the hostname)
+#   --rules   only write what the agents are told, for a VM that has its vault
 set -euo pipefail
 
+rules_only=0
+if [[ ${1:-} == --rules ]]; then rules_only=1; shift; fi
 vm=${1:-$(hostname)}
 vault="$HOME/vault"
 repo="$vm-vault"
@@ -21,6 +24,8 @@ repo="$vm-vault"
 die() { echo "ERROR: $*" >&2; exit 1; }
 
 [[ $vm =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || die "invalid VM name '$vm'"
+
+set_up_vault() {
 command -v git >/dev/null && command -v gh >/dev/null \
   || die "git or gh is missing in this VM. Run setup-agent-vm.sh in the VM first."
 gh auth status >/dev/null 2>&1 \
@@ -92,6 +97,12 @@ url=$(gh repo view "$owner/$repo" --json url -q .url)
 if git remote get-url origin >/dev/null 2>&1; then git remote set-url origin "$url"; else git remote add origin "$url"; fi
 git push --quiet -u origin main || die "could not push the vault to $owner/$repo"
 echo "The vault of $vm is $vault, with the private GitHub repo $owner/$repo."
+}
+if ((rules_only)); then
+  [[ -d $vault/.git ]] || die "this VM has no vault yet: run this without --rules."
+else
+  set_up_vault
+fi
 
 # --------------------------------------------------------------------- agent instructions
 

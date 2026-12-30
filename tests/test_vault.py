@@ -75,6 +75,22 @@ class VaultTest(unittest.TestCase):
         self.assertIn("keep this", text)
         self.assertEqual(text.count("## Your memory"), 1)
 
+    def test_the_rules_alone_need_no_github_and_change_nothing_else(self):
+        def rules():
+            return subprocess.run(["bash", str(ENROLL), "--rules", "agent-vm9"], env=self.env, capture_output=True, text=True)
+        self.assertNotEqual(rules().returncode, 0, "a VM without a vault gets no rules about one")
+        self.assertFalse((self.home / ".claude").exists())
+        subprocess.run(["git", "init", "-q", "-b", "main", str(self.home / "vault")], env=self.env, check=True)
+        (self.home / ".claude").mkdir()
+        (self.home / ".claude/CLAUDE.md").write_text("# Mine\n")
+        result = rules()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((self.fake / "calls").exists(), "gh was not asked")
+        self.assertEqual([path.name for path in (self.home / "vault").iterdir()], [".git"])
+        for file in (".claude/CLAUDE.md", ".codex/AGENTS.md", ".gemini/AGENTS.md"):
+            self.assertIn("(`agent-vm9`)", (self.home / file).read_text())
+        self.assertTrue((self.home / ".claude/CLAUDE.md").read_text().startswith("# Mine\n"))
+
     def test_a_new_vm_fetches_the_vault_from_github(self):
         self.assertEqual(self.run_script().returncode, 0)
         vault = self.home / "vault"

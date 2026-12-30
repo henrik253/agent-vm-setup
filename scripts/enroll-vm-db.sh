@@ -7,9 +7,12 @@
 # the shared database, and then tells each agent about the database in the file that
 # agent reads on every start.
 #
-# Usage: enroll-vm-db.sh [VM_NAME]      (VM_NAME defaults to the hostname)
+# Usage: enroll-vm-db.sh [--rules] [VM_NAME]      (VM_NAME defaults to the hostname)
+#   --rules   only write what the agents are told, for a VM that has its login
 set -euo pipefail
 
+rules_only=0
+if [[ ${1:-} == --rules ]]; then rules_only=1; shift; fi
 vm=${1:-$(hostname)}
 conf="$HOME/.config/agent-vm/db.env"
 bin="$HOME/.local/bin/agent-db"
@@ -17,6 +20,8 @@ bin="$HOME/.local/bin/agent-db"
 die() { echo "ERROR: $*" >&2; exit 1; }
 
 [[ $vm =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || die "invalid VM name '$vm'"
+
+install_and_try() {
 command -v mongosh >/dev/null \
   || die "mongosh is missing in this VM. Run setup-agent-vm.sh in the VM, then repeat --add-vm on the host."
 grep -q '^AGENT_DB_URI=mongodb://' "$conf" 2>/dev/null \
@@ -43,6 +48,8 @@ written=$("$bin" --eval "db.worklog.insertOne({ts: new Date(), vm: '$vm', agent:
 [[ $written == true ]] \
   || die "this VM could not write to the shared database. Check on the host: ./setup-host-db.sh --check"
 echo "$vm can write to the shared database."
+}
+if ((!rules_only)); then install_and_try; fi
 
 # --------------------------------------------------------------------- agent instructions
 

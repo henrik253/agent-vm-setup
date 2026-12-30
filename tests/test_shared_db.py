@@ -64,6 +64,15 @@ class EnrollVmTests(unittest.TestCase):
         path = self.home / "mongosh-calls.jsonl"
         return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
 
+    def test_the_rules_alone_write_nothing_to_the_database(self):
+        result = subprocess.run([BASH, str(ENROLL), "--rules", "agent-vm1"], env=self.env, capture_output=True, text=True, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((self.home / "mongosh-calls.jsonl").exists())
+        self.assertFalse((self.home / ".local/bin/agent-db").exists())
+        for path in self.agent_files:
+            self.assertIn("This VM is `agent-vm1`", path.read_text())
+            self.assertNotIn(PASSWORD, path.read_text())
+
     def test_enrolls_when_fed_over_stdin(self):
         result = self.enroll()
         self.assertEqual(result.returncode, 0, result.stderr)

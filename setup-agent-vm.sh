@@ -17,6 +17,8 @@
 #   ./setup-agent-vm.sh --db-client     only install mongosh, the client for the shared
 #                                       database on the host; changes nothing else. For
 #                                       a VM that was set up before the database existed.
+#   ./setup-agent-vm.sh --memory        only install or refresh the agents' memory: its tool, the
+#                                       standing rules and the scheduled jobs; changes nothing else
 #
 # Tunables (environment variables):
 #   SWAP_GB=6                 swap file size if the VM has < 4 GB swap (4–8 recommended)
@@ -226,7 +228,7 @@ run_check() {
       else
         printf "$fmt" "$name" "${c_red}NOT FOUND for $( ((${#where[@]})) && echo "one of them; only ${where[*]} has it" || echo "Claude Code and Codex") (run this script again)${c_off}"
       fi
-    elif [[ -x $HOME/.local/bin/$name ]]; then
+    elif [[ -x $HOME/.local/bin/$command ]]; then
       printf "$fmt" "$name" "${c_green}command installed${c_off}"
     else
       printf "$fmt" "$name" "not installed yet (comes with its login from the host)"
@@ -757,32 +759,51 @@ EOF
   unregister_tool agent-mail
 }
 
-# agent-vault: this VM's own memory (~/vault, an Obsidian vault), for Claude Code, Codex
-# and the vault-care job. Standard library only, so it runs on the system Python. The
-# vault itself comes from the host: scripts/enroll-vm-vault.sh.
+# agent-vault: this VM's own memory (~/vault, an Obsidian vault) and the shared one of all VMs, for
+# Claude Code, Codex and the vault-care job. The vault itself comes from the host:
+# scripts/enroll-vm-vault.sh.
 setup_vault_tool() {
   step "Memory tool for Claude Code and Codex (agent-vault)"
   load_user_path
-  local lib="$HOME/.local/lib/agent-tools" tool="$HOME/.local/bin/agent-vault-mcp"
-  install -d -m 0755 "$lib" "$HOME/.local/bin"
-  install -m 0644 "$REPO_DIR/tools/agent-vault/agent_vault.py" "$lib/agent_vault.py"
-  cat >"$tool" <<EOF
+  install_vault_tool
+  register_tool agent-vault "$HOME/.local/bin/agent-vault-mcp"
+}
+
+# The files and commands of the memory tool, and what the agents are told about it and about the
+# shared database. setup_jobs calls this too, because a tested release runs only setup_jobs on an
+# enrolled VM (scripts/update_vm.py): so a release brings all of the memory, and not half of it.
+# Standard library only, so it runs on the system Python.
+install_vault_tool() {
+  local lib="$HOME/.local/lib/agent-tools" bin="$HOME/.local/bin" part
+  install -d -m 0755 "$lib" "$bin"
+  for part in agent_vault vault_changes vault_said vault_cost vault_care; do
+    install -m 0644 "$REPO_DIR/tools/agent-vault/$part.py" "$lib/$part.py"
+  done
+  cat >"$bin/agent-vault-mcp" <<EOF
 #!/usr/bin/env bash
-# agent-vault: this VM's memory in ~/vault, for Claude Code, Codex and scheduled jobs.
+# agent-vault: the memory of this VM's agents, for Claude Code, Codex and scheduled jobs (MCP).
 # Written by setup-agent-vm.sh from tools/agent-vault/agent_vault.py.
 exec /usr/bin/python3 -I "$lib/agent_vault.py" "\$@"
 EOF
-  chmod +x "$tool"
-  register_tool agent-vault "$tool"
-  # agent-vault-cost: what the look-ups in the vaults cost, read from the transcripts.
-  install -m 0644 "$REPO_DIR/tools/agent-vault/vault_cost.py" "$lib/vault_cost.py"
-  cat >"$HOME/.local/bin/agent-vault-cost" <<EOF
+  # The same tools in the shell, for helper agents and scripts, and what belongs to a session's
+  # start: what the person changed in the notes, and what was said in the chats.
+  cat >"$bin/agent-vault" <<EOF
+#!/usr/bin/env bash
+# agent-vault: the memory of this VM's agents in the shell (agent-vault help).
+# Written by setup-agent-vm.sh from tools/agent-vault/agent_vault.py.
+[[ \$# -gt 0 ]] || set -- help
+exec /usr/bin/python3 -I "$lib/agent_vault.py" "\$@"
+EOF
+  cat >"$bin/agent-vault-cost" <<EOF
 #!/usr/bin/env bash
 # agent-vault-cost: what looking things up in ~/vault and ~/shared-vault costs, and the waste.
 # Written by setup-agent-vm.sh from tools/agent-vault/vault_cost.py.
 exec /usr/bin/python3 -I "$lib/vault_cost.py" "\$@"
 EOF
-  chmod +x "$HOME/.local/bin/agent-vault-cost"
+  chmod +x "$bin/agent-vault-mcp" "$bin/agent-vault" "$bin/agent-vault-cost"
+  # The agents' standing rules, in a VM that has its vault and its database login already.
+  if [[ -d $HOME/vault/.git ]]; then bash "$REPO_DIR/scripts/enroll-vm-vault.sh" --rules; fi
+  if [[ -s $HOME/.config/agent-vm/db.env ]]; then bash "$REPO_DIR/scripts/enroll-vm-db.sh" --rules; fi
 }
 
 # The jobs this VM chose: AGENT_JOBS if set (and then remembered), else what was remembered.
@@ -814,6 +835,7 @@ setup_jobs() {
       || die "AGENT_JOBS: there is no job '$name' in jobs/registry.json"
   done
   chosen_jobs >"$JOBS_CONF/enabled"
+  install_vault_tool
 
   cat >"$HOME/.local/bin/agent-job" <<'EOF'
 #!/usr/bin/env bash
@@ -837,12 +859,27 @@ export NVM_DIR="$HOME/.nvm"
 work="$HOME/agent-jobs/$name"
 mkdir -p "$work"
 cd "$work"
+# A job can name a program that looks for work first, so that no agent starts when there is none: it ends with 3 then.
+# What it prints is the agent's list of work and stands after the prompt. If it breaks, the agent runs and hears so.
+first=$(jq -r '.first // empty' "$job")
+found=""
+if [[ -n $first ]]; then
+  read -ra words <<<"$first"
+  code=0
+  found=$("${words[@]}") || code=$?
+  if [[ $code == 3 ]]; then
+    echo "agent-job: $name has nothing to do ($first): no agent started."
+    exit 0
+  fi
+  [[ $code == 0 ]] || found="$first failed (exit code $code). Say so at the end, and work without it. $found"
+  found=$(printf '\n\nWhat "%s" found just now:\n\n%s' "$first" "$found")
+fi
 # Only the job's tools: its MCP servers and nothing else, its commands through Bash and
 # no other command, no other built-in tool. Anything else is refused, not asked about.
 mcp=$(jq -c '{mcpServers: (.mcp | with_entries(.value = {type: "stdio", command: .value}))}' "$job")
 allowed=$(jq -r '[(.mcp | keys[] | "mcp__" + .), (.commands[] | "Bash(" + . + " *)")] | join(",")' "$job")
 builtin=$(jq -r 'if (.commands | length) > 0 then "Bash" else "" end' "$job")
-jq -r .prompt "$job" | exec claude -p --strict-mcp-config --mcp-config "$mcp" --tools "$builtin" \
+printf '%s%s\n' "$(jq -r .prompt "$job")" "$found" | exec claude -p --strict-mcp-config --mcp-config "$mcp" --tools "$builtin" \
   --allowedTools "$allowed" --permission-mode dontAsk --output-format text
 EOF
   chmod 755 "$HOME/.local/bin/agent-job"
@@ -859,10 +896,13 @@ EOF
     fi
   done
 
-  local title schedule timeout tool kind launcher
+  local title schedule timeout tool kind launcher first
   for name in $jobs; do
     schedule=$(jq -r --arg n "$name" '.jobs[] | select(.name == $n) | .schedule' "$JOBS_REGISTRY")
     systemd-analyze calendar "$schedule" >/dev/null 2>&1 || die "job $name: '$schedule' is not a systemd calendar time"
+    first=$(jq -r --arg n "$name" '.jobs[] | select(.name == $n) | .first // empty' "$JOBS_REGISTRY")
+    [[ -z $first ]] || jq -e --arg c "${first%% *}" '.tools[] | select(.kind == "command" and .command == $c)' "$TOOLS_REGISTRY" >/dev/null \
+      || die "job $name: '${first%% *}' looks for its work first, but it is no command in tools/registry.json"
     # The job as the runner reads it, with each tool resolved to how it is started here.
     local mcp='{}' commands='[]'
     for tool in $(jq -r --arg n "$name" '.jobs[] | select(.name == $n) | .tools[]' "$JOBS_REGISTRY"); do
@@ -872,7 +912,7 @@ EOF
           launcher="$HOME/.local/bin/$(jq -r --arg t "$tool" '.tools[] | select(.name == $t) | .command' "$TOOLS_REGISTRY")"
           [[ -x $launcher ]] || die "job $name needs the tool $tool, which is not installed ($launcher)"
           mcp=$(jq -c --arg t "$tool" --arg l "$launcher" '. + {($t): $l}' <<<"$mcp") ;;
-        command) commands=$(jq -c --arg t "$tool" '. + [$t]' <<<"$commands") ;;
+        command) commands=$(jq -c --arg c "$(jq -r --arg t "$tool" '.tools[] | select(.name == $t) | .command' "$TOOLS_REGISTRY")" '. + [$c]' <<<"$commands") ;;
         *) die "job $name: the tool $tool is not in tools/registry.json" ;;
       esac
     done
@@ -1059,6 +1099,10 @@ main() {
       setup_mongosh
       if ((${#FALLBACKS[@]})); then printf 'Note: %s\n' "${FALLBACKS[@]}"; fi
       echo "mongosh $(mongosh --version) is installed. Now, on the host: ./setup-host-db.sh --add-vm $(hostname)"
+      exit ;;
+    --memory)
+      setup_vault_tool
+      setup_jobs
       exit ;;
     --yes) ASSUME_YES=1 ;;
     "") ;;

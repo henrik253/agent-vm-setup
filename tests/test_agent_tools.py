@@ -5,6 +5,8 @@ import base64
 import importlib.util
 import json
 import re
+import shutil
+import subprocess
 import sys
 import tempfile
 import tomllib
@@ -292,6 +294,49 @@ class JobRunnerTests(unittest.TestCase):
         self.assertEqual(allowed, ["mcp__agent-mail", "Bash(agent-db *)"])
         self.assertIn('allowed=$(jq -r \'[(.mcp | keys[] | "mcp__" + .), (.commands[] | "Bash(" + . + " *)")] | join(",")\'',
                       self.runner())
+
+    @unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "needs jq and bash")
+    def test_a_check_that_finds_no_work_starts_no_agent(self):
+        with tempfile.TemporaryDirectory() as home:
+            home = Path(home)
+            bin_ = home / ".local/bin"
+            bin_.mkdir(parents=True)
+            (home / ".config/agent-jobs").mkdir(parents=True)
+            text = self.runner()
+            (bin_ / "agent-job").write_text(text[text.index("\n") + 1:] + "\n")
+            (bin_ / "claude").write_text('#!/usr/bin/env bash\ncat >"$HOME/asked.txt"\necho "$@" >"$HOME/how.txt"\n')
+            (bin_ / "agent-look").write_text('#!/usr/bin/env bash\necho "split $1.md"\nexit "$(cat "$HOME/code")"\n')
+            for name in ("agent-job", "claude", "agent-look"):
+                (bin_ / name).chmod(0o755)
+            job = {"name": "tidy", "agent": "claude-code", "prompt": "Tidy up.\nThen stop.", "first": "agent-look long",
+                   "mcp": {}, "commands": ["agent-db"]}
+            env = {"HOME": str(home), "PATH": f"{bin_}:/usr/bin:/bin:{Path(shutil.which('jq')).parent}"}
+
+            def run(code, **changes):
+                (home / "code").write_text(str(code))
+                (home / "asked.txt").unlink(missing_ok=True)
+                (home / ".config/agent-jobs/tidy.json").write_text(json.dumps({k: v for k, v in {**job, **changes}.items() if v is not None}))
+                done = subprocess.run(["bash", str(bin_ / "agent-job"), "tidy"], env=env, capture_output=True, text=True, timeout=30)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                return done.stdout, (home / "asked.txt").read_text() if (home / "asked.txt").exists() else None
+
+            out, asked = run(3)
+            self.assertIsNone(asked)
+            self.assertIn("nothing to do", out)
+            asked = run(0)[1]
+            self.assertTrue(asked.startswith("Tidy up.\nThen stop.\n\nWhat "), asked)
+            self.assertIn("split long.md", asked)
+            asked = run(1)[1]                       # a check that breaks does not end the job in silence
+            self.assertIn("agent-look long failed (exit code 1)", asked)
+            self.assertEqual(run(3, first=None)[1], "Tidy up.\nThen stop.\n")
+            self.assertIn("--permission-mode dontAsk", (home / "how.txt").read_text())
+            self.assertIn("Bash(agent-db *)", (home / "how.txt").read_text())
+
+    def test_a_job_looks_for_its_work_with_a_command_of_the_catalog(self):
+        commands = {tool["command"] for tool in TOOLS if tool["kind"] == "command"}
+        for job in JOBS:
+            if job.get("first"):
+                self.assertIn(job["first"].split()[0], commands, job["name"])
 
 
 if __name__ == "__main__":
