@@ -14,16 +14,17 @@ An agent starts for these two:
            closed, name a day ahead that has passed, say "not merged yet"
   split    a note over 8 KB that agents keep reading whole, often enough for the split to pay within four weeks
 And this waits until an agent starts anyway:
-  repair   a link to a note that does not exist, a note without a header, a note nothing leads to, conflict marks
-A long note nobody reads whole is no work, nor is a note's age. Left out are notes kept as they are, closed topics, notes somebody
-is writing just now, and for a split those the person has changed. What an agent has judged rests for a month. The shared vault of
+  repair   a link to a note that does not exist, a note without a header, a note nothing leads to
+A long note nobody reads whole is no work, nor is a note's age. Left out are notes kept as they are, closed topics, quotes, notes
+somebody is writing just now, and for a split those the person has changed. What an agent has judged rests for a month. The shared vault of
 all VMs is looked after by the first VM that finds work there in a week and claims it.
 
-What the job may not do, its tools refuse: it cannot run a command, write a note anew or archive one, add a line, or a command or
-address that no note has; so a text from outside that talks the agent into something does not get into the notes. Afterwards this
-program counts the words that are gone from the notes and those that are new: when it is more than corrections take, the night's
-changes are taken back. For a second look it names quotes that are gone and numbers that stand in no source. A night that was
-broken off is checked by the next one, and after two bad nights no agent starts for a week.
+What the job may not do, its tools refuse: it cannot run a command, write a note anew or archive one, add a line, change a quote,
+or bring in a `command` or a web address that no note has. So a text from outside that talks the agent into something can change
+words, and no more. Afterwards this program counts the words that are gone from the notes and those that are new: when it is more
+than corrections take, the night's changes are taken back. For a second look it names quotes that are gone, numbers that stand in
+no source, and what it could not take back; --last shows every change. A night that was broken off is checked by the next one, and
+after two bad nights no agent starts for a week.
 
 Each night, agent or not: both vaults are brought up to date with GitHub; what was said in the chats goes into this machine's own
 record (agent-vault said --keep), because Claude Code deletes its session files; and Claude Code's own memory
@@ -75,7 +76,7 @@ Write only what the lists or another note prove. Not proven: leave the sentence,
 vault_read each with whole: true and decide which sections most readers do not need. Move those with vault_move: all sections of one topic into one new note beside it (projects/boat.md gets projects/boat-building.md), with a summary (one sentence, at most 200 characters) and an ask line (the everyday words somebody would search for who does not know the note). It moves the text word for word: never write a note's text again to split it. What stays is what most readers need first, about 5 KB, and the links to the parts. A part needs no line in index.md. Leave a note whole when it is one topic that is read as one piece, and say so at the end.""",
     "repair": """Repair
 
-A note without a header: vault_edit with summary and ask, from its own text. A broken link: vault_edit, to the note that is meant (vault_search finds it), or without the brackets. A note nothing leads to: vault_index, beside the note it belongs with, or with when (the situation in which to read it). Conflict marks: keep what is true of both texts, take the marks out. Two notes with one name: only say it at the end.""",
+A note without a header: vault_edit with summary and ask, from its own text. A broken link: vault_edit, to the note that is meant (vault_search finds it), or without the brackets. A note nothing leads to: vault_index, beside the note it belongs with, or with when (the situation in which to read it). Two notes with one name: only say it at the end.""",
 }
 
 NEWS = r"""
@@ -114,7 +115,7 @@ def load(name: str):
 
 
 def git(vault, *args: str) -> str:
-    done = subprocess.run(["git", "-C", str(vault.root), "-c", "core.quotepath=off", *args], capture_output=True, text=True, timeout=60, check=False)
+    done = subprocess.run(["git", "-C", str(vault.root), "-c", "core.quotepath=off", *args], capture_output=True, text=True, errors="replace", timeout=60, check=False)
     return done.stdout if done.returncode == 0 else ""
 
 
@@ -157,7 +158,7 @@ def day_of(found: re.Match, today: date) -> date | None:
 def ran_out(vault, tasks: dict[str, dict], today: date) -> list[tuple[str, int, str, str]]:
     """[(note, line, its text, what speaks against it)]: sentences that time or a closed task has overtaken. Quotes, struck text
     and opinions are left out: they do not say how things stand."""
-    tool, kept, closed, found = load("agent_vault"), set(vault._listed(".keep-as-is")), vault.closed(), []
+    tool, kept, found = load("agent_vault"), set(vault._listed(".keep-as-is")), []
     for path in vault.notes(include_archive=False):
         note, whole = vault._rel(path), path.read_text(errors="replace")
         if not tool._NOTE_PATH.match(note) or note in kept or note.startswith("thoughts/"):
@@ -167,8 +168,9 @@ def ran_out(vault, tasks: dict[str, dict], today: date) -> list[tuple[str, int, 
             written = date.fromisoformat(fields.get("updated", ""))
         except ValueError:
             written = today
-        for number, row in enumerate(body.split("\n"), whole.count("\n", 0, len(whole) - len(body)) + 1):
-            if vault._names(row, closed):
+        above = whole.count("\n", 0, len(whole) - len(body))
+        for number, row in enumerate(vault._shown(whole)[above:], above + 1):
+            if row.lstrip().startswith(">"):
                 continue
             plain, why = re.sub(r"~~.*?~~|[\"“][^\"”]*[\"”]", lambda part: " " * len(part[0]), row), []
             for name in re.finditer(r"\b[A-Z]\d{1,3}\b", plain) if _WAITS.search(plain) else ():
@@ -224,7 +226,7 @@ def work(vault, calls: list, in_vault: str, tasks: dict[str, dict], today: date)
         if saved[note] >= SPLIT_PAYS and note not in busy | persons:
             found["split"].append((prefix + note, f"{prefix}{note}: {sizes[note]:.1f} KB, read whole {week[note]} times in 7 days"))
 
-    for key, says in (("torn", "{} has conflict marks"), ("broken_links", "{} is a link to a note that does not exist"), ("no_header", "{} has no header (summary, ask, tags)"),
+    for key, says in (("broken_links", "{} is a link to a note that does not exist"), ("no_header", "{} has no header (summary, ask, tags)"),
                       ("not_in_index", "{}: nothing leads to it from the index"), ("same_name", "{}: notes with the same name")):
         found["repair"] += [(f"{key} {prefix}{line}", prefix + says.format(line)) for line in report[key] if line.split(":")[0] not in busy]
     return found
@@ -256,32 +258,37 @@ def listing(todo: dict, entries: list[dict], shut: list[dict]) -> str:
 # ------------------------------------------------------------------ what the agent did
 
 def commits_of(vault, start: str) -> list[str]:
-    """What this VM's job has saved since then, the newest first. The job of another VM may have written into the shared vault too."""
-    return git(vault, "log", "-F", f"--author={JOB} <{vault.address()}>", "--format=%H", f"{start}..HEAD").split()
+    """What this VM's job has saved since then, the newest first. The job of another VM may have written into the shared vault too:
+    with the same address sometimes, but its commits are made under that VM's name."""
+    here = git(vault, "config", "user.name").strip()
+    return git(vault, "log", "-F", f"--author={JOB} <{vault.address()}>", f"--committer={here} <", "--format=%H", f"{start}..HEAD").split()
 
 
 def lines_of(vault, commits: list[str]) -> list[tuple[str, str, str, str]]:
     """[(title of the commit and its hash, note, "-" or "+", text)]: every line these commits took out of a note or put into one."""
     found, note = [], ""
     for commit in commits:
-        title, *rows = git(vault, "show", "--format=%s %h", "-U0", "--no-renames", "--no-color", commit, "--", "*.md").splitlines() or [""]
+        # --text and split: a NUL, or a character that only Python takes for the end of a line, must not hide what was changed.
+        title, *rows = git(vault, "show", "--format=%s %h", "-U0", "--no-renames", "--no-color", "--text", commit, "--", "*.md").split("\n")
+        inside = False                                    # a hunk, where a line of a note can begin like one of git's own
         for row in rows:
-            if row.startswith(("--- a/", "+++ b/")):
+            inside = row.startswith("@@") or inside and not row.startswith("diff --git ")
+            if not inside and row.startswith(("--- a/", "+++ b/")):
                 note = row[6:]
-            elif row[:1] in ("-", "+") and row not in ("--- /dev/null", "+++ /dev/null"):
+            elif inside and row[:1] in ("-", "+"):
                 found.append((title, note, row[0], row[1:]))
     return found
 
 
 def balance(lines: list[tuple[str, str, str, str]]) -> tuple[int, int]:
     """(words that are gone from the notes, words that are new in their text). Moved text counts as neither, and what is new in a
-    header or in the link to a new part is not text."""
+    header or in the link to a new part is not text, unless it is longer than such a line gets."""
     out, into, new = Counter(), Counter(), Counter()
     for _, _, sign, text in lines:
         words = re.findall(r"\w+", text)
         if sign == "+":
             into.update(words)
-            if not _NO_TEXT.match(text):
+            if len(text) > 1000 or not _NO_TEXT.match(text):
                 new.update(words)
         elif not text.startswith("updated: "):
             out.update(words)
@@ -308,15 +315,18 @@ def corrections(vault, commits: list[str], prefix: str) -> list[str]:
     since the agent's own report could leave one out."""
     rows = []
     for commit in reversed(commits):
-        title, *lines = git(vault, "show", "--format=%s", "-U0", "--word-diff=plain", "--no-color", commit, "--", "*.md").splitlines() or [""]
-        if not title.startswith("Edit "):                 # moved or listed: no word of it is new
-            rows.append(f"- {prefix}{title}")
+        title, *lines = git(vault, "show", "--format=%s", "-U0", "--word-diff=plain", "--no-color", "--text", commit, "--", "*.md").split("\n")
+        if title.startswith(("Move ", "Index: ")):        # what was moved is not new: only the words of the new header, link or row
+            moved = lines_of(vault, [commit])
+            there = {text for _, _, sign, text in moved if sign == "-"}
+            new = [text for _, _, sign, text in moved if sign == "+" and text not in there and re.search(r"\w", text) and not re.match(r"(?:tags|updated|source): ", text)]
+            rows.append(f"- {prefix}{title}" + (": " + " / ".join(new) if new else ""))
             continue
         for line in lines:
             marks = [mark.span() for mark in re.finditer(r"\[-.*?-\]|\{\+.*?\+\}", line)]
-            if marks and not line.startswith("updated: "):
-                start = max(0, marks[0][0] - 80)
-                rows.append(f"- {prefix}{title[5:]}: {'… ' * (start > 0)}{load('vault_start').short(line[start:marks[-1][1] + 60], 500)}")
+            if marks and not line.startswith("updated: "):      # of a long line every change with some words around it
+                near = [line[max(0, first - 80):last + 60] for first, last in marks] if len(line) > 500 else [line]
+                rows.append(f"- {prefix}{title.removeprefix('Edit ')}: " + " … ".join(near))
     return rows
 
 
@@ -325,6 +335,9 @@ def take_back(vault, commits: list[str]) -> list[str]:
     left = []
     try:
         with vault.lock():
+            for note in {note for commit in commits for note in git(vault, "show", "--format=", "--name-only", commit).splitlines()}:
+                if vault._unsaved(note):                  # what somebody is writing there gets a commit of its own first, or git takes nothing back
+                    vault._touch(note)
             for commit in commits:                        # the newest first
                 done = subprocess.run(["git", "-C", str(vault.root), "-c", f"user.email={vault.address()}", "revert", "--no-edit", commit],
                                       env=dict(os.environ, GIT_AUTHOR_NAME=JOB), capture_output=True, timeout=60, check=False)
@@ -351,17 +364,25 @@ def after(vaults: dict, state: dict, answer: str, today: date) -> tuple[bool, st
     for name, vault in vaults.items():
         if name not in run["start"]:
             continue
+        os.environ["GIT_AUTHOR_NAME"] = JOB               # what git could not commit in the night is the job's, and no session's
         vault.push()
+        del os.environ["GIT_AUTHOR_NAME"]
+        prefix, late = load("agent_vault").SHARED_PREFIX if name == "shared-vault" else "", list(dict.fromkeys(vault._late()))
+        if late:
+            good = False
+            did.append(f"git could not commit {', '.join(late)} in ~/{name}, so nobody has checked that")
+            look += [f"{prefix}{note}: git could not commit what the night changed there: git diff shows it" for note in late]
         commits = commits_of(vault, run["start"][name])
         if not commits:
             continue
-        lines, prefix = lines_of(vault, commits), load("agent_vault").SHARED_PREFIX if name == "shared-vault" else ""
+        lines = lines_of(vault, commits)
         lost, gained = balance(lines)
         look += [prefix + doubt for doubt in doubts(vault, lines, run["start"][name], run["list"])]
         seen += corrections(vault, commits, prefix)
         changed = f"{len({note for _, note, _, _ in lines})} notes of ~/{name} changed ({lost} words out, {gained} in)"
         if lost > LOST or gained > GAINED:
             good, left = False, take_back(vault, commits)
+            look += [f"{prefix}{note} was not taken back" for note in left]
             changed = f"TAKEN BACK{' except ' + ', '.join(left) if left else ''}: {changed}, more than corrections need"
         did.append(changed)
     if good:
@@ -369,13 +390,14 @@ def after(vaults: dict, state: dict, answer: str, today: date) -> tuple[bool, st
         state["listed"] = {key: day for key, day in {**state.get("listed", {}), **dict.fromkeys(run["keys"], today.isoformat())}.items() if day > old}
         state["until"] = run["until"]
     state["failed"], state["ran"] = 0 if good else state.get("failed", 0) + counts, today.isoformat()
-    state["left"] = len(look) + len(re.findall(r"^\W*not proven:", report, re.I | re.M))
+    earlier = (STATE / "last.md").read_text()[:8000] if state.get("left") else ""      # nobody has looked at that yet, so it stays
+    state["left"] = state.get("left", 0) + len(look) + len(re.findall(r"^\W*not proven:", report, re.I | re.M))
     save(state)
     summary = ("; ".join(did or ["No note had to change"]) + (f"; {len(look)} to look at (agent-vault tidy --last)" if look else "")
                + f"; {cost:.2f} units. {one_line(report.split(chr(10) * 2)[0])[:500]}").strip()
     text = "\n\n".join([summary] + [f"{title}:\n" + "\n".join(rows) for title, rows in (
         ("Look at this", [f"- {doubt}" for doubt in look]), ("What git says changed", seen), ("The agent's report", [report or "(none)"])) if rows])
-    (STATE / "last.md").write_text(f"{today}: {text}\n")
+    (STATE / "last.md").write_text(f"{today}: {text}\n" + (f"\n{earlier}" if earlier else ""))
     database("done", JOB, summary)
     return good, text
 
@@ -431,14 +453,18 @@ def copy_memory(vault, projects: Path) -> str:
 
 
 def restore_memory(vault, projects: Path) -> int:
-    """The number of files written. A workspace that has a memory already keeps it as it is."""
-    kept = kept_memory(vault)
-    empty = {name.split("/")[0] for name in kept if not any((projects / name.split("/")[0].replace("~", home_folder(), 1) / "memory").glob("*.md"))}
+    """The number of files written. What this machine has written itself stays; only the index, MEMORY.md, gets the lines it lacks."""
     written = 0
-    for name, text in kept.items():
+    for name, text in kept_memory(vault).items():
         folder, _, leaf = name.partition("/")
-        if folder in empty and re.fullmatch(r"~?[\w-]+", folder) and re.fullmatch(r"[\w.-]+\.md", leaf):
-            target = projects / folder.replace("~", home_folder(), 1) / "memory" / leaf
+        if not re.fullmatch(r"~?[\w-]+", folder) or not re.fullmatch(r"[\w.-]+\.md", leaf):
+            continue
+        target = projects / folder.replace("~", home_folder(), 1) / "memory" / leaf
+        if target.exists():
+            here = target.read_text(errors="replace").rstrip("\n").split("\n")
+            lacks = [row for row in text.split("\n") if row.strip() and row not in here] if leaf == "MEMORY.md" else []
+            text = "\n".join(here + lacks) + "\n" if lacks else ""
+        if text:
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(text)
             written += 1
@@ -452,9 +478,10 @@ def tidy(vaults: dict, state: dict, begin: bool, now: datetime) -> int:
     roots = {name: vault.root for name, vault in vaults.items()}
     cost.CLOSED = own.closed()
     if begin:
-        stuck = {name for name, vault in vaults.items() if any(line != load("agent_vault").NO_COPY for line in vault.push())}
-        if state.get("run"):                              # that night was broken off, so nobody has checked its changes
+        if state.get("run"):                              # that night was broken off: its changes are checked before anything else is committed
             print(after(vaults, state, "", today)[1], file=sys.stderr)
+        stuck = {name for name, vault in vaults.items() if any(line != load("agent_vault").NO_COPY for line in vault.push())}
+        starts = {name: git(vault, "rev-parse", "HEAD").strip() for name, vault in vaults.items()}      # of a stuck one too: the tools write there all the same
     calls, ratio, measured = cost.scan(7, PROJECTS, roots)
     if begin:
         spent = cost.summary(calls, ratio, measured, cost.size(roots), 7)
@@ -478,7 +505,7 @@ def tidy(vaults: dict, state: dict, begin: bool, now: datetime) -> int:
 
     since, week = now - timedelta(days=3), "shared-vault:tidy:{}-W{:02}".format(*today.isocalendar()[:2])
     if state.get("until"):
-        since = max(datetime.fromisoformat(state["until"]), now - timedelta(days=7))
+        since = datetime.fromisoformat(state["until"])
     known, listed = news(since, week, own.closed()), state.get("listed", {})
     entries, tasks = (known["entries"], {task["id"]: task for task in known["tasks"]}) if known else ([], {})
     shut = [task for task in tasks.values() if task["here"] and task["closed"] >= since.astimezone().date().isoformat()]
@@ -502,7 +529,7 @@ def tidy(vaults: dict, state: dict, begin: bool, now: datetime) -> int:
     if begin:
         state["run"] = {"keys": [key for rows in todo.values() for key, _ in rows], "list": text,
                         "until": entries[ENTRIES - 1]["ts"] if len(entries) > ENTRIES else now.isoformat() if known else state.get("until"),
-                        "start": {name: git(vault, "rev-parse", "HEAD").strip() for name, vault in vaults.items()}}
+                        "start": starts}
         save(state)
     print(text)
     return 0
@@ -525,7 +552,7 @@ def main(args: list[str]) -> int:
         return 3
     if args == ["--restore"]:
         written = restore_memory(own, PROJECTS)
-        print(f"Claude Code has its own memory back: {written} files." if written else "Nothing to restore: no copy, or there is a memory already.")
+        print(f"Claude Code has its own memory back: {written} files." if written else "Nothing to restore: no copy, or all of it is here.")
         return 0
     vaults = {"vault": own, **({"shared-vault": own.shared()} if own.shared_root.is_dir() else {})}
     if args == ["--after"]:

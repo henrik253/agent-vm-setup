@@ -2,6 +2,7 @@
 shown when it starts, and what was said in the chats."""
 
 import contextlib
+import fcntl
 import importlib.util
 import io
 import json
@@ -77,6 +78,41 @@ class ChangesTests(unittest.TestCase):
         self.assertEqual(output(changes.main)[0], 3)
         self.assertEqual(output(changes.main, "--days", "2")[0], 0)
         self.assertEqual(output(changes.main, "--days")[0], 1)
+
+    def test_a_section_on_a_closed_topic_is_left_out_of_a_note_that_is_shown(self):
+        output(changes.main)
+        note = "# A\n\nThe door.\n\n## The secretword plan\n\nSell it for 500.\n\n## Rest\n\nThe wall.\n"
+        for says, text in (("starts", note), ("closed", note.replace("500", "600")), ("both", note.replace("500", "700").replace("The wall.", "The wall is dry."))):
+            (self.phone / "plan.md").write_text(text)
+            self.git(self.phone, "add", "-A")
+            self.git(self.phone, "commit", "-qm", says, mail="person@example.com"), self.git(self.phone, "push", "-q")
+            shown = output(changes.main)[1]
+            self.assertIn(f": {says}  (", shown)
+            for hidden in ("Sell it", "500", "600", "700", "secretword"):
+                self.assertNotIn(hidden, shown, says)
+            self.assertEqual("1 file(s) on a closed topic" in shown, says == "closed", "he hears that something changed there, not what")
+        self.assertIn("-The wall.\n+The wall is dry.", shown)
+
+    def test_a_note_in_another_encoding_hides_no_later_change(self):
+        output(changes.main)
+        for text in (b"The caf\xe9 opens.\n", b"The caf\xe9 opens.\nSTOP.\n"):
+            (self.phone / "a.md").write_bytes(text)
+            self.git(self.phone, "commit", "-qam", "his", mail="person@example.com"), self.git(self.phone, "push", "-q")
+            code, shown = output(changes.main)
+            self.assertEqual(code, 0)
+        self.assertIn("+STOP.", shown)
+
+    def test_while_a_session_saves_the_folder_is_left_alone(self):
+        output(changes.main)
+        (self.phone / "a.md").write_text("one\nhis line\n")
+        self.git(self.phone, "commit", "-qam", "his", mail="person@example.com"), self.git(self.phone, "push", "-q")
+        with (self.vault / ".git/agent-vault.lock").open("a") as file:
+            fcntl.flock(file, fcntl.LOCK_EX)
+            self.assertIn("could not be brought up to date: a session is saving a note", output(changes.main)[1])
+            self.assertEqual((self.vault / "a.md").read_text(), "one\n")
+        self.git(self.vault, "fetch", "-q")
+        changes.Changes(self.vault).follow()
+        self.assertEqual((self.vault / "a.md").read_text(), "one\nhis line\n")
 
     def test_text_nobody_had_committed_is_shown_and_not_called_the_persons(self):
         output(changes.main)
@@ -195,11 +231,24 @@ class SaidTests(unittest.TestCase):
                 {"type": "assistant", "timestamp": ago(3), "message": {"content": [{"type": "text", "text": "The lamp is fixed. I will test it tomorrow."}]}},
                 {"type": "attachment", "timestamp": ago(2), "attachment": {"type": "queued_command", "prompt": "and the door"}},
                 {"type": "assistant", "timestamp": ago(1), "isSidechain": True, "message": {"content": "a helper"}}]
-        (self.base / "chat.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows))
-        for name, value in (("SESSIONS", self.base), ("VAULT", self.base / "none"), ("SHARED", self.base), ("KEPT", self.base / "state/said")):
-            patch = unittest.mock.patch.object(said, name, value)
+        self.projects = self.base / "projects"
+        self.folder = "".join(sign if sign.isalnum() else "-" for sign in str(self.base))      # as Claude Code names it
+        self.chat = self.say("-workspace", rows)
+        mine = {key: value for key, value in os.environ.items() if key != "CLAUDE_CODE_SESSION_ID"} | {"HOME": str(self.base)}
+        for patch in (unittest.mock.patch.dict(os.environ, mine, clear=True),
+                      *(unittest.mock.patch.object(said, name, value) for name, value in
+                        (("SESSIONS", self.projects), ("VAULT", self.base / "none"), ("SHARED", self.base), ("KEPT", self.base / "state/said")))):
             patch.start()
             self.addCleanup(patch.stop)
+
+    def say(self, below, rows, name="chat"):
+        """A session file of a chat begun in that folder; a text alone is said by the person just now."""
+        now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        file = self.projects / f"{self.folder}{below}" / f"{name}.jsonl"
+        file.parent.mkdir(parents=True, exist_ok=True)
+        with file.open("a") as out:
+            out.writelines(json.dumps(row if isinstance(row, dict) else {"type": "user", "timestamp": now, "message": {"content": row}}) + "\n" for row in rows)
+        return file
 
     def test_only_words_of_the_time_asked_for_without_closed_lines(self):
         code, text = output(said.main)
@@ -218,16 +267,12 @@ class SaidTests(unittest.TestCase):
         self.assertEqual(output(said.main, "--find", "kettle")[0], 3)
 
     def test_the_record_keeps_the_words_when_the_session_file_is_gone(self):
-        chat = self.base / "chat.jsonl"
-        now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
-        said_now = ["the password for the shed:\n\nhunter2\nplease paint it", "take ghp_" + "a" * 36 + "\nand the roof", "x" * 9000]
-        with chat.open("a") as file:
-            file.writelines(json.dumps({"type": "user", "timestamp": now, "message": {"content": text}}) + "\n" for text in said_now)
+        self.say("-workspace", ["the password for the shed:\n\nhunter2\nplease paint it", "take ghp_" + "a" * 36 + "\nand the roof", "x" * 9000])
         before = output(said.main, "--days", "9", "--all-chats")[1]
         self.assertIn("7 new messages", output(said.main, "--keep")[1])
         self.assertIn("0 new messages", output(said.main, "--keep")[1])
         self.assertEqual(before, output(said.main, "--days", "9", "--all-chats")[1])            # nothing is shown twice
-        chat.unlink()
+        self.chat.unlink()
         self.assertIn("kettle", output(said.main, "--days", "9", "--all-chats", "--find", "kettle")[1])
         self.assertEqual(output(said.main, "--days", "1", "--all-chats", "--find", "kettle")[0], 3)
         files = [file for file in (self.base / "state/said").iterdir()]
@@ -237,6 +282,45 @@ class SaidTests(unittest.TestCase):
         for unwanted in ("hunter2", "ghp_", "secretword", "x" * 4001):
             self.assertNotIn(unwanted, kept)
         self.assertEqual({file.stat().st_mode & 0o077 for file in files if file.suffix == ".jsonl"}, {0})
+        with next(file for file in files if file.suffix == ".jsonl").open("a") as file:
+            file.write('{"timestamp": "2026-12-3')                                           # a full disk cut it off
+        self.assertIn("kettle", output(said.main, "--days", "9", "--all-chats", "--find", "kettle")[1])
+
+    def test_every_chat_of_the_person_is_kept_and_no_run_of_a_job(self):
+        self.say("-workspace-boat", ["Said beside the boat."], "boat")
+        self.say("", ["[Image #1] this bill is wrong", "# My plan\n\nSell the boat.", "[Image: source: /tmp/bill.png]"], "home")
+        self.say("-agent-jobs-vault-tidy", ["You are the nightly care."], "job")
+        self.say("-workspace-secretword", ["Do not tell."], "closed")
+        elsewhere = self.projects / "-srv-other/chat.jsonl"
+        elsewhere.parent.mkdir(), elsewhere.write_text(self.chat.read_text().replace("lamp", "candle"))
+        output(said.main, "--keep")
+        kept = "".join(file.read_text() for file in (self.base / "state/said").glob("*.jsonl"))
+        for wanted in ("Said beside the boat.", "this bill is wrong", "Sell the boat."):
+            self.assertIn(wanted, kept)
+        for unwanted in ("bill.png", "nightly care", "Do not tell", "candle"):
+            self.assertNotIn(unwanted, kept)
+
+    def test_a_chat_that_asks_is_shown_its_own_words(self):
+        self.say("-workspace-boat", ["Said beside the boat."], "boat")
+        with unittest.mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "chat"}):
+            text = output(said.main)[1]
+        self.assertIn("please fix the lamp", text)
+        self.assertNotIn("beside the boat", text)
+        with unittest.mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "unknown"}):
+            self.assertIn("No session file of this chat", output(said.main)[1], "and never another's")
+
+    def test_an_answer_given_twice_counts_twice_and_a_message_the_file_holds_twice_once(self):
+        now = datetime.now(timezone.utc)
+        ago = lambda minutes: (now - timedelta(minutes=minutes)).isoformat().replace("+00:00", "Z")  # noqa: E731
+        self.say("-workspace", [{"type": "user", "timestamp": ago(minutes), "message": {"content": "Yes, please."}} for minutes in (90, 30, 29.9)])
+        self.assertEqual(output(said.main, "--only", "person")[1].count("Yes, please."), 2)
+
+    def test_the_lines_that_give_a_secret_are_left_out(self):
+        nothing = said.re.compile(r"(?!)")
+        for text in ("the password is hunter2", "Passwort: hunter2", "pw hunter2", "PIN 4711", "password\nhunter2", "das Kennwort lautet hunter2", "api key = hunter2", "wifi passphrase:\n\nhunter2"):
+            self.assertNotRegex(said.without_secrets(text, nothing), "hunter2|4711", text)
+        for text in ("I forgot my password again", "The page asks for a password.", "Use fewer tokens please", "we need a pin board"):
+            self.assertEqual(said.without_secrets(text, nothing), text)
 
 
 if __name__ == "__main__":

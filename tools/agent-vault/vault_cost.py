@@ -340,7 +340,7 @@ def size(vaults: dict):
         live, put_away = [], 0
         for p in root.rglob("*.md"):
             rel = p.relative_to(root).as_posix()
-            if rel.startswith((".", "tools/")) or is_closed(rel):
+            if rel.startswith((".", "tools/")) or is_closed(rel) or not p.is_file():
                 continue
             if rel.startswith(("archive/", "log/")):
                 put_away += p.stat().st_size
@@ -449,6 +449,9 @@ def keep_days(r, state: Path, today: str):
 
 def main(args):
     global CLOSED
+    if {"-h", "--help"} & set(args):
+        print(__doc__)
+        return 0
     days = int(args[args.index("--days") + 1]) if "--days" in args else 7
     home = Path.home()
     vaults = {"vault": home / "vault", "shared-vault": home / "shared-vault"}

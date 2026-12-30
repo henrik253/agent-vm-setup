@@ -97,6 +97,8 @@ _PAPERS = ("tools", "assets", "templates")            # folders with the papers 
 _LINK = re.compile(r"\[\[([^\]|#\n\\]+)(?:#[^\]|\n]*)?(?:\\?\|[^\]\n]*)?\]\]")      # in a table Obsidian writes [[note\|label]]
 # What a rewritten note must not lose in silence: `commands`, links, addresses, dates and numbers of two digits or more.
 _FACT = re.compile(r"`[^`\n]+`|\[\[[^\]\n]+\]\]|https?://[^\s)>\]|]+|(?<![\w.])\d[\d.,:/-]*\d(?!\w)")
+# What a text from outside would bring along: a `command`, and an address with http or without.
+_FOREIGN = re.compile(r"`[^`\n]+`|https?://[^\s)>\]|`]+|(?<![\w./-])(?:[\w-]+\.)+[a-z]{2,}\b(?:/[^\s)>\]|`]*)?")
 # The shapes of well-known secrets. A note that holds one is refused. In the last two rows <WORD>, $WORD and the like stand for one.
 _SECRETS = re.compile(
     r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|\bsk-[A-Za-z0-9_\-]{20,}|\bgh[pousr]_[A-Za-z0-9]{20,}"
@@ -305,6 +307,18 @@ def section(rows: list[str], heading: str, rel: str, closed=()) -> tuple[int, in
     return found[0], below(titles, found[0], rows)
 
 
+def open_rows(text: str, closed) -> list[str]:
+    """The rows of a note as they may be shown: without a line that names a closed topic, and without the section under a
+    heading that does. The others keep their numbers."""
+    names = lambda row: any(word in row.lower() for word in closed)  # noqa: E731
+    rows, hidden = text.split("\n"), set()
+    titles = headings_of(rows) if closed else []
+    for first, _, title in titles:
+        if names(title):
+            hidden.update(range(first + 1, below(titles, first, rows)))
+    return ["" if i in hidden else "[left out: a closed topic]" if names(row) else row for i, row in enumerate(rows)]
+
+
 def tags_of(fields: dict) -> list[str]:
     return [tag.strip() for tag in fields.get("tags", "").strip("[]").split(",") if tag.strip()]
 
@@ -350,6 +364,9 @@ class Vault:
                     if time.monotonic() > until:
                         raise VaultError(f"Nothing was saved: another session has been saving in {self.root} for {PATIENCE} seconds. Try again later.") from None
                     time.sleep(.05)
+            git = self._need() / ".git"
+            if (git / "HEAD").read_text().startswith("ref: ") and any((git / left).exists() for left in ("rebase-merge", "rebase-apply")):
+                self._git("rebase", "--quit")          # left over from a join that is done: the next pull that fails would set the branch back to its start
             if self._joining():
                 raise VaultError(f"Nothing was saved. {self._joining()} Try again when that is done.")
             self._locked, self._said = True, ""
@@ -402,16 +419,11 @@ class Vault:
             raise VaultError(f"{rel} touches a topic that is closed in this vault (.closed-topics): it is left as it is.")
 
     def _check_words(self, sent: str) -> None:
-        """Refuse a secret, and from the nightly care a command or an address that no note has."""
+        """Refuse a secret."""
         found = _SECRETS.search(sent)
         if found:
             raise VaultError(f"Nothing was saved: '{found[0][:9]}…' looks like the beginning of a password, key or token. Secrets do not belong in the "
                              "vault: leave it out and send the rest again.")
-        facts = [fact.rstrip(".,:;") for fact in _FACT.findall(sent) if re.match(r"`|https?:", fact)] if by_job() else []
-        held = "\n".join(path.read_text(errors="replace") for path in self.notes()) if facts else ""
-        for fact in facts:
-            if fact not in held:
-                raise VaultError(f"Nothing was saved: no note has {fact}, and the nightly care adds nothing new. Say it without, or name it at the end.")
 
     def _need(self) -> Path:
         if not self.root.is_dir():
@@ -445,6 +457,8 @@ class Vault:
         for path in sorted(root.rglob("*.md")):
             parts = path.relative_to(root).parts
             if any(part.startswith(".") for part in parts) or path.is_symlink() or self._names("/".join(parts), words):
+                continue
+            if not path.is_file() or not os.access(path, os.R_OK):      # one odd file must not end every search
                 continue
             if folder and parts[0] != folder.strip("/"):
                 continue
@@ -513,14 +527,7 @@ class Vault:
         return found, missing(query, held)
 
     def _shown(self, text: str) -> list[str]:
-        """The rows of a note as they may be shown: without a line that names a closed topic, and without the section under a
-        heading that does. The others keep their numbers."""
-        rows, closed, hidden = text.split("\n"), self.closed(), set()
-        titles = headings_of(rows) if closed else []
-        for first, _, title in titles:
-            if self._names(title, closed):
-                hidden.update(range(first + 1, below(titles, first, rows)))
-        return ["" if i in hidden else "[left out: a closed topic]" if self._names(row, closed) else row for i, row in enumerate(rows)]
+        return open_rows(text, self.closed())
 
     def read(self, relative: str, start: int | None = None, lines: int | None = None, whole: bool = False) -> str:
         path = self._inside(relative)
@@ -560,17 +567,23 @@ class Vault:
         take it for the person's words; and the file is noted for the next commit, because a session can be killed in between."""
         if self._unsaved(rel):
             self._git("add", "--", rel)
-            self._git("commit", "--quiet", f"--author={UNSAVED} <{self.address().replace('+agent', '+unsaved', 1)}>", "-m", f"Unsaved text in {rel}", "--", rel)
+            if self._git("commit", "--quiet", f"--author={UNSAVED} <{self.address().replace('+agent', '+unsaved', 1)}>", "-m", f"Unsaved text in {rel}", "--", rel).returncode:
+                raise VaultError(f"Nothing was saved: {rel} holds text that somebody has not committed, and git is busy. Try again.")
         if self._tracked():
             with (self._need() / ".git" / LATE).open("a") as file:
                 file.write(rel + "\n")
 
     def _save(self, path: Path, text: str) -> None:
-        """Write a file whole or not at all: neither a full disk nor a killed session may leave half a note."""
+        """Write a file whole or not at all: neither a full disk nor a killed session may leave half a note. The nightly care may
+        not bring in a command or an address that no note has, wherever it puts it."""
         try:
             data = text.encode()
         except UnicodeEncodeError:
             raise VaultError("Nothing was saved: the text holds half a character (a cut-off emoji?). Send it again without.") from None
+        held = "\n".join(note.read_text(errors="replace") for note in self.notes()) if by_job() else ""
+        for foreign in _FOREIGN.findall(text) if by_job() else ():
+            if foreign.rstrip(".,:;") not in held:
+                raise VaultError(f"Nothing was saved: no note has {foreign}, and the nightly care adds nothing new. Say it without, or name it at the end.")
         path.parent.mkdir(parents=True, exist_ok=True)
         self._touch(self._rel(path))
         new = (self._need() / ".git" if self._tracked() else path.parent) / "agent-vault.new"
@@ -648,21 +661,27 @@ class Vault:
         if self._names("\n".join((sent, old or "", under)), words):
             raise VaultError("This names a topic that is closed in this vault (.closed-topics); leave it out.")
         self._check_words(sent)
-        if by_job() and new and (not old or new.count("\n") > old.count("\n")):
+        full = lambda text: sum(bool(row.strip()) for row in text.split("\n"))  # noqa: E731
+        if by_job() and new and (not old or full(new) > full(old)):
             raise VaultError("Nothing was saved: the nightly care corrects what stands there and adds no line. Say it in the old line, or name it at the end.")
         before = path.read_text(errors="replace")
         (fields, body), head = parse(before), head_of(before)
+        was, no_place = body, "That place belongs to a topic that is closed in this vault; it is left as it is."
         if old:
             if body.count(old) != 1:
                 raise VaultError(f"old stands {body.count(old)} times in {rel}, not once. "
                                  + ("Take more of the text around it." if old in body else "Copy it exactly from vault_read."))
             at = body.index(old)
-            first, last = body.rfind("\n", 0, at) + 1, body.find("\n", at + len(old))
-            if self._names(body[first:last if last >= 0 else len(body)], words):
-                raise VaultError("That line also names a topic that is closed in this vault; it is left as it is.")
+            touched = slice(body.count("\n", 0, at), body.count("\n", 0, at + len(old)) + 1)
+            if self._shown(body)[touched] != body.split("\n")[touched]:
+                raise VaultError(no_place)
             body = body[:at] + (new or "") + body[at + len(old):]
         elif new:
             body = self._added(body, new.strip("\n"), under, rel, words)
+            if "\n".join(self._shown(body)).count(new.strip("\n")) == "\n".join(self._shown(was)).count(new.strip("\n")):      # nobody would be shown it there
+                raise VaultError(no_place)
+        if by_job() and any(row.lstrip().startswith(">") for row in set(was.split("\n")) - set(body.split("\n"))):
+            raise VaultError("Nothing was saved: a quote stays as it is. If it is out of date, name it at the end.")
         if not body.strip():
             raise VaultError("Nothing would be left of the note. Use vault_archive for a note that is no longer true.")
         if add_ask or ask:
@@ -677,7 +696,7 @@ class Vault:
         if not fields and not summary and _NOTE_PATH.match(rel):
             raise VaultError(f"{rel} has no header yet: give a summary (one sentence) as well.")
         without_links = lambda text: _LINK.sub("", text)  # noqa: E731
-        changed = without_links(body) != without_links(parse(before)[1]) or not fields.get("updated")      # new ask words or a repaired link say nothing about the facts
+        changed = without_links(body) != without_links(was) or not fields.get("updated")      # new ask words or a repaired link say nothing about the facts
         for name, value in (("summary", summary), ("ask", ask), ("updated", self.today().isoformat() if changed and (fields or summary) else "")):
             if value:
                 self._set(head, name, value)
@@ -725,8 +744,9 @@ class Vault:
             raise VaultError(f"There is no text in those lines of {rel}.")
         if not any(rows[i].strip() and not rows[i].startswith("#") for i in rest):
             raise VaultError("Nothing would be left of the note but its title. Leave in it what most readers need first.")
-        if self._names(moved, words):
-            raise VaultError("A line in there names a topic that is closed in this vault; that section stays where it is.")
+        shown = self._shown(body)
+        if any(shown[i] != rows[i] for i in taken):
+            raise VaultError("A line in there belongs to a topic that is closed in this vault; that section stays where it is.")
         code, piece = blocks_of(rows), lambda i: rows[i].lstrip().startswith("|")
         if any(piece(i) and piece(near) or code[i] and code[i] == code[near] for i in taken for near in (i - 1, i + 1) if near not in chosen and 0 <= near < len(rows)):
             raise VaultError("These lines are part of a table or of a block of code: move all of it, best with its heading.")
@@ -751,6 +771,7 @@ class Vault:
         if not any(row.startswith(f"More in [[{new[:-3]}]]") for row in head + tail):
             head += [""] * bool(head) + [f"More in [[{new[:-3]}]]{link}"]
         after = before[:len(before) - len(body)] + "\n".join(head + [""] * bool(tail) + tail).rstrip("\n") + "\n"
+        self._touch(rel)
         self._save(target, text)                      # first there, then away here: a run that breaks off leaves it twice, never lost
         self._save(path, after)
         known = self._seen.get(rel) == mark(before)
@@ -862,7 +883,7 @@ class Vault:
         path = self._inside(relative)
         reason = one_line(reason)
         rel = self._rel(path) if path.is_file() else relative
-        if not path.is_file() or rel.split("/")[0] in ("archive", "log") or rel == "index.md":
+        if not path.is_file() or rel.split("/")[0] in ("archive", "log") or rel == "index.md" or path.name.lower() in _RULES:
             raise VaultError(f"'{relative}' is not a note that can be archived.")
         if not reason:
             raise VaultError("Say in reason why the note is archived.")
@@ -876,14 +897,14 @@ class Vault:
         self._set(head, "archived", f"{self.today().isoformat()}: {reason[:200]}")
         if "was" not in fields:
             self._set(head, "was", rel)
-        self._save(target, "---\n" + "\n".join(head) + "\n---\n" + ("" if fields else "\n") + body)
         self._touch(rel)
+        self._save(target, "---\n" + "\n".join(head) + "\n---\n" + ("" if fields else "\n") + body)
         path.unlink()
         return f"Moved {rel} to {self._rel(target)}. " + self._commit(f"Archive {rel}", [rel, self._rel(target)])
 
     def _git(self, *args: str) -> subprocess.CompletedProcess:
         return subprocess.run(["git", "-C", str(self._need()), "-c", "core.quotepath=off", *args], env=dict(os.environ, GIT_TERMINAL_PROMPT="0"),
-                              capture_output=True, text=True, timeout=PATIENCE, check=False)
+                              capture_output=True, text=True, errors="replace", timeout=PATIENCE, check=False)
 
     @alone
     def _commit(self, message: str, paths: list[str]) -> str:
@@ -893,12 +914,13 @@ class Vault:
             return "Saved (the vault is not a git repo, so there is no history)."
         late, paths = self._need() / ".git" / LATE, list(dict.fromkeys([*paths, *self._late()]))
         try:
-            paths = [name for name in paths if (self._need() / name).exists() or not self._git("ls-files", "--error-unmatch", "--", name).returncode]
+            ignored = set(self._git("check-ignore", "--", *paths).stdout.splitlines())      # with one of these git would take none
+            paths = [name for name in paths if name not in ignored and ((self._need() / name).exists() or not self._git("ls-files", "--error-unmatch", "--", name).returncode)]
             for wait in (.3, .7, 1.5, 3, 0):           # another git can be at work in the folder for a moment
                 done = self._git("add", "-A", "--", *paths) if paths else None
                 if not paths or not done.returncode and not self._git("diff", "--cached", "--quiet", "--", *paths).returncode:
                     late.unlink(missing_ok=True)
-                    return "Nothing changed." + self._said
+                    return ("Saved, but git ignores this file: it has no history and no copy." if ignored else "Nothing changed.") + self._said
                 if not done.returncode:
                     done = self._git("-c", f"user.email={self.address()}", "commit", "--quiet", "-m", message, "--", *paths)
                 if not done.returncode or "index.lock" not in done.stderr:
@@ -944,6 +966,7 @@ class Vault:
         for name in clash:
             if self._git("checkout", "HEAD", "--", name).returncode:
                 self._git("reset", "--quiet", "--", name)                    # gone on GitHub: the unsaved text stays as a new file
+        clash = ["(a note on a closed topic)" if self._names(name, self.closed()) else name for name in clash]
         self._said = f" An unsaved change to {', '.join(clash)} clashed with a newer text from GitHub, which the note has now. {self._put_away()}"
 
     def _put_away(self) -> str:
@@ -1221,6 +1244,8 @@ def call_tool(vault: Vault, name: str, arguments: dict) -> tuple[str, bool]:
         wrong, missing = [key for key in arguments if key not in takes["properties"]], [key for key in takes.get("required", ()) if not arguments.get(key)]
         if wrong or missing:
             raise VaultError(f"{name} takes {', '.join(takes['properties'])}. " + (f"It needs {' and '.join(missing)}." if missing else f"Not {', '.join(wrong)}."))
+        # With a NUL in it git calls a note binary and shows no change of it any more; a carriage return hides a line.
+        arguments = {key: re.sub(r"\r\n?", "\n", value).replace("\0", "") if isinstance(value, str) else value for key, value in arguments.items()}
         which = arguments.get("vault") or ("both" if name == "vault_search" else "own")
         if which not in ("own", "shared") and not (which == "both" and name == "vault_search"):
             raise VaultError("vault is 'own' (this VM's vault) or 'shared' (the shared vault of all VMs).")
@@ -1246,7 +1271,7 @@ def call_tool(vault: Vault, name: str, arguments: dict) -> tuple[str, bool]:
                     + (f"\nalso line {', '.join(map(str, hit['also']))}" if hit["also"] else "") for hit in found]
             best = max(found, key=lambda hit: hit["holds"])
             lacks = [word for word in best["lacks"] if word not in unknown] if best["holds"] < STRONG else []
-            hints = [f"{says}: {', '.join(words[:8])}." for says, words in (("In no note at all", unknown), ("The best passage has nothing on", lacks)) if words]
+            hints = [f"{says}: {', '.join(words[:8])}." for says, words in (("In none of the notes searched", unknown), ("The best passage has nothing on", lacks)) if words]
             if best["holds"] < STRONG:         # agents take what comes for the answer unless the search says so; often it is one, in other words
                 hints.append("If none of these answers the question in other words, search again with other words for the same thing, or read index.md.")
             rows += [" ".join(hints)] if hints else []
@@ -1280,7 +1305,7 @@ def call_tool(vault: Vault, name: str, arguments: dict) -> tuple[str, bool]:
         return str(error), True
     except (ValueError, TypeError):
         return "The arguments do not fit the tool's description.", True
-    except OSError as error:
+    except (OSError, subprocess.SubprocessError) as error:
         return f"The vault could not be read or written: {type(error).__name__}", True
 
 
@@ -1321,7 +1346,7 @@ def serve(stdin=sys.stdin, stdout=sys.stdout, vault: Vault | None = None) -> Non
         else:
             answer = handle(vault, message) if isinstance(message, dict) else None
         if answer is not None:
-            stdout.write(json.dumps(answer, ensure_ascii=False) + "\n")
+            stdout.write(json.dumps(answer) + "\n")
             stdout.flush()
 
 

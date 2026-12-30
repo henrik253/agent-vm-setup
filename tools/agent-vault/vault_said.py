@@ -13,12 +13,14 @@ Only words: no output of tools, no thinking, no automatic notices. Times are tho
 the person has closed (.closed-topics in either vault) are left out.
 
 Claude Code deletes its session files after 30 days. The record in ~/.local/state/agent-vault/said keeps the words, one small
-file a month, readable for this user only and never sent anywhere; --all-chats looks there too. Not in it: lines that give a
-password or a key, and what goes beyond the first 4000 characters of a message (that is pasted text).
+file a month, readable for this user only and never sent anywhere; --all-chats looks there too. Not in it: lines that seem to
+give a password or a key, and what goes beyond the first 4000 characters of a message (that is pasted text). The chats are those
+begun in the home folder or a folder below it; not the scheduled jobs, nor a folder named after a closed topic.
 """
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime as dt
 import importlib.util
 import json
@@ -29,13 +31,16 @@ from collections import defaultdict
 from itertools import islice
 from pathlib import Path
 
-SESSIONS = Path.home() / ".claude/projects" / str(Path.home() / "workspace").replace("/", "-")   # Claude Code's folder for ~/workspace
+SESSIONS = Path.home() / ".claude/projects"      # in it Claude Code has a folder for each folder a chat was begun in
 VAULT = Path(os.environ.get("AGENT_VAULT") or Path.home() / "vault")
 SHARED = Path(os.environ.get("AGENT_SHARED_VAULT") or Path.home() / "shared-vault")
 KEPT = Path.home() / ".local/state/agent-vault/said"
 KEPT_LENGTH = 4000                        # characters of one message in the record
-SECRET = re.compile(r"\b(pass(word|wort|code|phrase)|pwd|pin|secret|api[ _-]?key|token)\b[^\n]{0,30}?(:|=|\bis\b|\bist\b)", re.I)
-NOT_WORDS = re.compile(r"\s*(<|\[Image|\[SYSTEM|\[Request|Tool loaded|This session is being continued|Base directory for this skill|Caveat:|# )")
+_PASSWORD = r"(?:pass(?:word|wort|code|phrase)|kennwort|pwd?|pin)"
+SECRET = re.compile(rf"\b(?:{_PASSWORD}|secret|api[ _-]?key|token)\b[^\n]{{0,30}}?(?::|=|\b(?:is|ist|lautet)\b)"
+                    rf"|\b{_PASSWORD}\b\W+\S*\d|^\W*(?:\w+\W+)?{_PASSWORD}\W*$", re.I)          # "pw X1y2", and the word alone on its line
+AGAIN = dt.timedelta(minutes=10)          # the same text within this time is one message that the file holds twice
+NOT_WORDS = re.compile(r"\s*(<|\[Image:|\[SYSTEM|\[Request|Tool loaded|This session is being continued|Base directory for this skill|Caveat:)")
 PROMISE = re.compile(r"\?\s*$|\b(I['’]?ll|I will|I am going to|you['’]?ll get|you get|next|tomorrow|tonight|later|soon|until|before|after that|remind\w*"
                      r"|promis\w*|wait(s|ing)?|open|not yet|still|(Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day)\b"
                      r"|\b(January|February|March|April|May|June|July|August|September|October|November|December) \d", re.I)
@@ -71,8 +76,8 @@ def texts(content) -> list[str]:
 
 
 def talk(lines, since: dt.datetime) -> list[tuple[dt.datetime, str, str]]:
-    """[(time, who, text)], each text once."""
-    out, seen = [], set()
+    """[(time, who, text)], each message once."""
+    out, seen = [], {}
     for raw in lines:
         if b'"timestamp"' not in raw:
             continue
@@ -91,9 +96,10 @@ def talk(lines, since: dt.datetime) -> list[tuple[dt.datetime, str, str]]:
         else:
             continue
         for text in map(str.strip, found):
-            if not text or (who == "person" and NOT_WORDS.match(text)) or (who, text[:200]) in seen:
+            last = seen.get((who, text))
+            if not text or (who == "person" and NOT_WORDS.match(text)) or last and abs(when - last) < AGAIN:
                 continue
-            seen.add((who, text[:200]))
+            seen[who, text] = when
             out.append((when.astimezone(), who, text))
     return sorted(out, key=lambda row: row[0])
 
@@ -114,13 +120,23 @@ def open_lines(text: str, closed: list[str]) -> str:
 
 
 def without_secrets(text: str, known: re.Pattern) -> str:
-    """The text without the lines that give a password or a key, and without the line after one that ends in a colon."""
+    """The text without the lines that seem to give a password or a key, and without the line after one that ends in a colon or
+    has only that word."""
     lines, follows = [], False
     for line in text.split("\n"):
         named = bool(SECRET.search(line))
         lines.append("(a line about a secret, left out)" if named or known.search(line) or follows and line.strip() else line)
-        follows = named and line.rstrip().endswith((":", "=")) or follows and not line.strip()
+        follows = named and (line.rstrip().endswith((":", "=")) or len(line.split()) < 3) or follows and not line.strip()
     return "\n".join(lines)
+
+
+def sessions() -> list[Path]:
+    """The files of the chats begun in the home folder or below it, the last one at the end."""
+    plain = lambda name: re.sub(r"[^a-z0-9]", "-", name.lower())  # noqa: E731
+    closed = [plain(word) for word in closed_words()]
+    files = [file for file in SESSIONS.glob("*/*.jsonl") if plain(file.parent.name).startswith(plain(str(Path.home())))
+             and "-agent-jobs-" not in file.parent.name and not any(word in plain(file.parent.name) for word in closed)]
+    return sorted(files, key=lambda file: file.stat().st_mtime)
 
 
 def keep() -> int:
@@ -133,7 +149,7 @@ def keep() -> int:
     spec = importlib.util.spec_from_file_location("agent_vault", Path(__file__).with_name("agent_vault.py"))
     tool, closed = importlib.util.module_from_spec(spec), closed_words()
     spec.loader.exec_module(tool)
-    for file in SESSIONS.glob("*.jsonl"):
+    for file in sessions():
         if file.stat().st_mtime < since.timestamp():
             continue
         for when, who, text in talk(recent(file, since), since):
@@ -152,8 +168,10 @@ def kept(since: dt.datetime) -> list[tuple[dt.datetime, str, str]]:
     rows = []
     for file in sorted(KEPT.glob("*.jsonl")):
         if file.stem >= f"{since.astimezone():%Y-%m}":
-            entries = [json.loads(line) for line in file.read_text(encoding="utf-8").splitlines()]
-            rows += [(stamp(entry["timestamp"]), entry["who"], entry["text"]) for entry in entries]
+            for line in file.read_text(encoding="utf-8", errors="replace").split("\n"):
+                with contextlib.suppress(ValueError, KeyError, TypeError):      # an empty line, or one a full disk cut off
+                    entry = json.loads(line)
+                    rows.append((stamp(entry["timestamp"]), entry["who"], entry["text"]))
     return [row for row in rows if row[0] >= since]
 
 
@@ -171,11 +189,10 @@ def main(args: list[str] | None = None) -> int:
     if a.keep:
         print(f"{keep()} new messages in {KEPT}")
         return 0
-    own = SESSIONS / f"{os.environ.get('CLAUDE_CODE_SESSION_ID', '')}.jsonl"      # the chat that calls this: more than one can be open
-    chats = sorted(SESSIONS.glob("*.jsonl"), key=lambda file: file.stat().st_mtime)
-    files = [a.file] if a.file else chats if a.all_chats else [own] if own.is_file() else chats[-1:]
+    chats, own = sessions(), os.environ.get("CLAUDE_CODE_SESSION_ID")      # the chat that calls this: more than one can be open
+    files = [a.file] if a.file else chats if a.all_chats else [file for file in chats if file.stem == own] if own else chats[-1:]
     if not files and not (a.all_chats and any(KEPT.glob("*.jsonl"))):
-        print(f"No session file in {SESSIONS}", file=sys.stderr)
+        print(f"No session file of this chat in {SESSIONS}; --all-chats looks through all of them.", file=sys.stderr)
         return 1
     since = dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=a.days * 24 if a.days else a.hours)
     closed, wanted, shown = closed_words(), [word.lower() for word in a.find or []], 0

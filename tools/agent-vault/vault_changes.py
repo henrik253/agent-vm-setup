@@ -11,11 +11,16 @@ The person's changes are the commits whose author is not an agent (agents commit
 nobody committed is shown too, and may be the person's or an agent's that forgot: files changed in the folder on this machine
 more than ten minutes ago, and commits by "unsaved text", which the memory tool makes before it changes such a file. "--wait"
 remembers nothing, so that no change is lost when nobody reads its output: run the command without "--wait" afterwards.
-A topic the person has closed (.closed-topics in the vault) is named by its number of files only.
+A topic the person has closed (.closed-topics in the vault) is named by its number of files only, and a line or a section on it
+in another note is left out.
 Exit code: 0 = something new, 3 = nothing new, 1 = GitHub cannot be reached.
 """
 from __future__ import annotations
 
+import contextlib
+import difflib
+import fcntl
+import importlib.util
 import os
 import subprocess
 import sys
@@ -26,6 +31,15 @@ AGENT, UNSAVED = "+agent", "unsaved text"         # in an agent's address; the a
 LONGEST = 250                                  # lines of one change
 OWN = Path(os.environ.get("AGENT_VAULT") or Path.home() / "vault")
 SHARED = Path(os.environ.get("AGENT_SHARED_VAULT") or Path.home() / "shared-vault")
+
+
+def open_rows(text: str, closed: list[str]) -> list[str]:
+    """What may be shown of a note, as the memory tool has it (python3 -I does not look in this folder by itself)."""
+    if "agent_vault" not in sys.modules:
+        spec = importlib.util.spec_from_file_location("agent_vault", Path(__file__).with_name("agent_vault.py"))
+        sys.modules["agent_vault"] = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(sys.modules["agent_vault"])
+    return sys.modules["agent_vault"].open_rows(text, closed)
 
 
 class Changes:
@@ -40,7 +54,7 @@ class Changes:
         self.closed = [row.strip().lower() for row in rows if row.strip() and not row.lstrip().startswith("#")]
 
     def git(self, *args: str) -> str:
-        done = subprocess.run(["git", "-C", str(self.root), *args], capture_output=True, text=True, timeout=self.patience, check=False,
+        done = subprocess.run(["git", "-C", str(self.root), *args], capture_output=True, text=True, errors="replace", timeout=self.patience, check=False,
                               env=dict(os.environ, GIT_TERMINAL_PROMPT="0"))
         if done.returncode:
             raise RuntimeError(done.stderr.strip() or f"git {args[0]} failed")
@@ -52,7 +66,7 @@ class Changes:
     def commits(self, *which: str) -> list[tuple[str, str, str, str]]:
         """[(id, when, who, message)] of everybody who is not an agent, oldest first."""
         text = self.git("log", "--reverse", "--no-merges", "--date=format:%a %b %d %H:%M", "--format=%H%x1f%ad%x1f%an%x1f%ae%x1f%s", *which)
-        rows = [line.split("\x1f") for line in text.splitlines()]
+        rows = [line.split("\x1f") for line in text.split("\n") if line]
         return [(sha, when, who, message) for sha, when, who, mail, message in rows if AGENT not in mail]
 
     def on_disk(self) -> list[str]:
@@ -76,19 +90,40 @@ class Changes:
         """Bring the folder up to date without taking the person's changes for seen."""
         if not self.seen_file.exists():
             self.seen_file.write_text(self.git("rev-parse", "HEAD") + "\n")
+        with contextlib.suppress(RuntimeError):    # commits of our own, or an unsaved change to the same note: the next save joins them
+            self.merge("origin/main")
+
+    def merge(self, what: str) -> None:
+        """Not while a session is saving a note, which holds this lock: it would take out again what the merge brings."""
+        with (self.root / ".git/agent-vault.lock").open("a") as file:
+            try:
+                fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise RuntimeError("a session is saving a note") from None
+            self.git("merge", "-q", "--ff-only", what)
+
+    def text(self, where: str) -> str:
         try:
-            self.git("merge", "-q", "--ff-only", "origin/main")
-        except RuntimeError:                       # commits of our own, or an unsaved change to the same note: the next save joins them
-            pass
+            return self.git("show", where)
+        except RuntimeError:                       # the note is new, or gone
+            return ""
 
     def show(self, found: list, disk: list) -> None:
         for sha, when, who, message in found:
             print(f"== {self.root.name}, {when}, {who}: {'(a closed topic)' if self.shut(message) else message}  ({sha[:7]})")
             files = self.git("-c", "core.quotepath=off", "show", "--format=", "--name-only", sha).splitlines()
             hidden = [name for name in files if self.shut(name)]
-            leave_out = [f":(exclude,icase)*{word}*" for word in self.closed]
-            rows = [row for row in self.git("show", "--format=", "--stat=100", "-p", "-U2", "--no-color", sha, "--", ".", *leave_out).splitlines()
-                    if not self.shut(row)]
+            leave_out, parts = [f":(exclude,icase)*{word}*" for word in self.closed], []
+            for name in files if self.closed else ():
+                if name.endswith(".md") and name not in hidden:
+                    texts = self.text(f"{sha}^:{name}"), self.text(f"{sha}:{name}")
+                    was, now = (open_rows(text, self.closed) for text in texts)
+                    if [was, now] != [text.split("\n") for text in texts]:       # something in it is closed: only the rest is shown
+                        leave_out.append(f":(exclude,literal){name}")
+                        parts += difflib.unified_diff(was, now, f"a/{name}", f"b/{name}", n=2, lineterm="")
+                        hidden += [name] if was == now else []
+            rows = [row for row in self.git("show", "--format=", "--stat=100", "-p", "-U2", "--no-color", sha, "--", ".", *leave_out).split("\n")
+                    if not self.shut(row)] + parts
             print("\n".join(rows[:LONGEST]))
             if hidden:
                 print(f"(Also changed: {len(hidden)} file(s) on a closed topic. Read them only when the person says so in words.)")
@@ -112,7 +147,7 @@ class Changes:
         head = self.git("rev-parse", "origin/main")
         if self.git("merge-base", "HEAD", head) == self.git("rev-parse", "HEAD"):
             try:
-                self.git("merge", "-q", "--ff-only", head)
+                self.merge(head)
             except RuntimeError as error:
                 print(f"The folder {self.root} could not be brought up to date: {error}")
         else:

@@ -67,6 +67,11 @@ class VaultCostTests(unittest.TestCase):
         calls, ratio, measured = vault_cost.scan(7, self.root, self.vaults)
         return calls, vault_cost.summary(calls, ratio, measured, vault_cost.size(self.vaults), 7)
 
+    def test_a_folder_with_the_name_of_a_note_is_no_note(self):
+        before = vault_cost.size(self.vaults)
+        (self.vault / "notes/folder.md").mkdir()
+        self.assertEqual(vault_cost.size(self.vaults), before)
+
     def test_commands_are_sorted_by_what_they_do(self):
         c = vault_cost.classify_shell
         self.assertEqual(c('rg -il "job|linkedin" ~/vault 2>/dev/null | head')[0], "search")
