@@ -19,8 +19,8 @@ A long note nobody reads whole is no work, nor is a note's age. Left out are not
 somebody is writing just now, and for a split those the person has changed. What an agent has judged rests for a month. The shared vault of
 all VMs is looked after by the first VM that finds work there in a week and claims it.
 
-What the job may not do, its tools refuse: it cannot run a command, write a note anew or archive one, add a line, change a quote,
-or bring in a `command` or a web address that no note has. So a text from outside that talks the agent into something can change
+What the job may not do, its tools refuse: it cannot run a command, write a note anew or archive one, add a line, change a quote
+or a block of code, or bring in a `command` or a web address that no note has. So a text from outside that talks the agent into something can change
 words, and no more. Afterwards this program counts the words that are gone from the notes and those that are new: when it is more
 than corrections take, the night's changes are taken back. For a second look it names quotes that are gone, numbers that stand in
 no source, and what it could not take back; --last shows every change. A night that was broken off is checked by the next one, and
@@ -354,8 +354,8 @@ def take_back(vault, commits: list[str]) -> list[str]:
     return sorted(set(left))
 
 
-def after(vaults: dict, state: dict, answer: str, today: date) -> tuple[bool, str]:
-    """(did the night end well?, what is to say about it)"""
+def after(vaults: dict, state: dict, answer: str, today: date, later: bool = False) -> tuple[bool, str]:
+    """(did the night end well?, what is to say about it). later: that night was broken off, and this is the next one."""
     run = state.pop("run")
     try:
         said = json.loads(answer)
@@ -368,10 +368,13 @@ def after(vaults: dict, state: dict, answer: str, today: date) -> tuple[bool, st
     for name, vault in vaults.items():
         if name not in run["start"]:
             continue
-        os.environ["GIT_AUTHOR_NAME"] = JOB               # what git could not commit in the night is the job's, and no session's
+        waits = list(dict.fromkeys(vault._late())) if later else []
+        if not later:
+            os.environ["GIT_AUTHOR_NAME"] = JOB           # what git could not commit in the night is the job's; a day later it can be a session's
         vault.push()
-        del os.environ["GIT_AUTHOR_NAME"]
+        os.environ.pop("GIT_AUTHOR_NAME", None)
         prefix, late = load("agent_vault").SHARED_PREFIX if name == "shared-vault" else "", list(dict.fromkeys(vault._late()))
+        look += [f"{prefix}{note}: git took a change there only now, so nobody has checked it (git log -p shows it)" for note in waits if note not in late]
         if late:
             good = False
             did.append(f"git could not commit {', '.join(late)} in ~/{name}, so nobody has checked that")
@@ -394,14 +397,15 @@ def after(vaults: dict, state: dict, answer: str, today: date) -> tuple[bool, st
         state["listed"] = {key: day for key, day in {**state.get("listed", {}), **dict.fromkeys(run["keys"], today.isoformat())}.items() if day > old}
         state["until"] = run["until"]
     state["failed"], state["ran"] = 0 if good else state.get("failed", 0) + counts, today.isoformat()
-    earlier = (STATE / "last.md").read_text()[:8000] if state.get("left") else ""      # nobody has looked at that yet, so it stays
+    last = STATE / "last.md"
+    earlier = last.read_text(errors="replace")[:8000] if state.get("left") and last.is_file() else ""      # nobody has looked at that yet, so it stays
     state["left"] = state.get("left", 0) + len(look) + len(re.findall(r"^\W*not proven:", report, re.I | re.M))
     save(state)
     summary = ("; ".join(did or ["No note had to change"]) + (f"; {len(look)} to look at (agent-vault tidy --last)" if look else "")
                + f"; {cost:.2f} units. {one_line(report.split(chr(10) * 2)[0])[:500]}").strip()
     text = "\n\n".join([summary] + [f"{title}:\n" + "\n".join(rows) for title, rows in (
         ("Look at this", [f"- {doubt}" for doubt in look]), ("What git says changed", seen), ("The agent's report", [report or "(none)"])) if rows])
-    (STATE / "last.md").write_text(f"{today}: {text}\n" + (f"\n{earlier}" if earlier else ""))
+    last.write_text(f"{today}: {text}\n" + (f"\n{earlier}" if earlier else ""))
     database("done", JOB, summary)
     return good, text
 
@@ -483,7 +487,7 @@ def tidy(vaults: dict, state: dict, begin: bool, now: datetime) -> int:
     cost.CLOSED = own.closed()
     if begin:
         if state.get("run"):                              # that night was broken off: its changes are checked before anything else is committed
-            print(after(vaults, state, "", today)[1], file=sys.stderr)
+            print(after(vaults, state, "", today, later=True)[1], file=sys.stderr)
         stuck = {name for name, vault in vaults.items() if any(line != load("agent_vault").NO_COPY for line in vault.push())}
         starts = {name: git(vault, "rev-parse", "HEAD").strip() for name, vault in vaults.items()}      # of a stuck one too: the tools write there all the same
     calls, ratio, measured = cost.scan(7, PROJECTS, roots)

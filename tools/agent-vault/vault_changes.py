@@ -108,21 +108,31 @@ class Changes:
         except RuntimeError:                       # the note is new, or gone
             return ""
 
+    def files(self, sha: str) -> list[tuple[str, str]]:
+        """[(name before, name after)] of a commit's files: they differ when the person has renamed a note."""
+        words, found = self.git("show", "--format=", "--name-status", "-M", "-z", sha).split("\0"), []
+        while len(words) > 1:
+            kind, old = words.pop(0), words.pop(0)
+            found.append((old, words.pop(0) if kind[:1] in ("R", "C") else old))
+        return found
+
     def show(self, found: list, disk: list) -> None:
         for sha, when, who, message in found:
             print(f"== {self.root.name}, {when}, {who}: {'(a closed topic)' if self.shut(message) else message}  ({sha[:7]})")
-            files = self.git("-c", "core.quotepath=off", "show", "--format=", "--name-only", sha).splitlines()
-            hidden = [name for name in files if self.shut(name)]
-            leave_out, parts = [f":(exclude,icase)*{word}*" for word in self.closed], []
-            for name in files if self.closed else ():
-                if name.endswith(".md") and name not in hidden:
-                    texts = self.text(f"{sha}^:{name}"), self.text(f"{sha}:{name}")
-                    was, now = (open_rows(text, self.closed) for text in texts)
-                    if [was, now] != [text.split("\n") for text in texts]:       # something in it is closed: only the rest is shown
-                        leave_out.append(f":(exclude,literal){name}")
-                        parts += difflib.unified_diff(was, now, f"a/{name}", f"b/{name}", n=2, lineterm="")
-                        hidden += [name] if was == now else []
-            rows = [row for row in self.git("show", "--format=", "--stat=100", "-p", "-U2", "--no-color", sha, "--", ".", *leave_out).split("\n")
+            leave_out, parts, hidden = [f":(exclude,icase)*{word}*" for word in self.closed], [], []
+            for old, new in self.files(sha) if self.closed else ():
+                texts = (self.text(f"{sha}^:{old}"), self.text(f"{sha}:{new}")) if new.endswith(".md") else ("", "")
+                was, now = (open_rows(text, self.closed) for text in texts)
+                if self.shut(old) or self.shut(new):
+                    hidden.append(new)
+                elif [was, now] == [text.split("\n") for text in texts]:         # nothing in it is closed: git shows it below
+                    continue
+                else:
+                    parts += [f"renamed: {old} -> {new}"] if old != new else []
+                    parts += difflib.unified_diff(was, now, f"a/{old}", f"b/{new}", n=2, lineterm="")
+                    hidden += [new] if was == now and texts[0] != texts[1] else []
+                leave_out += [f":(exclude,literal){name}" for name in (old, new)]
+            rows = [row for row in self.git("-c", "core.quotepath=off", "show", "--format=", "--stat=100", "-p", "-U2", "--no-color", sha, "--", ".", *leave_out).split("\n")
                     if not self.shut(row)] + parts
             print("\n".join(rows[:LONGEST]))
             if hidden:

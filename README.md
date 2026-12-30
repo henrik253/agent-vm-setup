@@ -422,11 +422,11 @@ for two things only, and costs about 0.7 dollars at list price then:
 
 While it is there, it repairs links and headers. What it reads can come from outside, so it
 has five tools of `agent-vault` and no shell: it cannot rewrite or archive a note, and the
-tools refuse a line of its own, a change to a quote, and a `command` or web address that no
-note has. Then the program counts the words that are gone from the notes and those that are
-new. If they are more than corrections take, it takes the night's changes back. A night that
-was broken off is checked by the next one, and after two bad nights no agent starts for a
-week.
+tools refuse a line of its own, a change to a quote or a block of code, and a `command` or
+web address that no note has. Then the program counts the words that are gone from the notes
+and those that are new. If they are more than corrections take, it takes the night's changes
+back. A night that was broken off is checked by the next one, and after two bad nights no
+agent starts for a week.
 
 The worklog gets one entry with the result, and `agent-vault tidy --last` shows every change
 and what the night could not settle. The start page of a session says when something waits

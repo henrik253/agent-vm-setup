@@ -100,6 +100,14 @@ class VaultTest(unittest.TestCase):
         subprocess.run(["rm", "-rf", str(self.home / "vault")], check=True)
         self.assertEqual(self.run_script().returncode, 0)
         self.assertEqual(used()[3:], ["start --install", "tidy --restore"], "a new machine")
+        subprocess.run(["rm", "-rf", str(self.home / "vault")], check=True)
+        (self.fake / "visibility").write_text("PUBLIC\n")
+        self.assertNotEqual(self.run_script().returncode, 0)
+        self.assertEqual(len(used()), 5, "it stopped after it had fetched the vault")
+        (self.fake / "visibility").unlink()
+        for _ in range(2):
+            self.assertEqual(self.run_script().returncode, 0)
+        self.assertEqual(used()[5:], ["start --install", "tidy --restore", "start --install"], "the next run brings the memory back, once")
 
     def test_text_nobody_has_committed_is_not_taken_for_an_agents(self):
         self.assertEqual(self.run_script().returncode, 0)

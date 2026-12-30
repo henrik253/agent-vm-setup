@@ -97,8 +97,9 @@ _PAPERS = ("tools", "assets", "templates")            # folders with the papers 
 _LINK = re.compile(r"\[\[([^\]|#\n\\]+)(?:#[^\]|\n]*)?(?:\\?\|[^\]\n]*)?\]\]")      # in a table Obsidian writes [[note\|label]]
 # What a rewritten note must not lose in silence: `commands`, links, addresses, dates and numbers of two digits or more.
 _FACT = re.compile(r"`[^`\n]+`|\[\[[^\]\n]+\]\]|https?://[^\s)>\]|]+|(?<![\w.])\d[\d.,:/-]*\d(?!\w)")
-# What a text from outside would bring along: a `command`, and an address with http or without.
-_FOREIGN = re.compile(r"`[^`\n]+`|https?://[^\s)>\]|`]+|(?<![\w./-])(?:[\w-]+\.)+[a-z]{2,}\b(?:/[^\s)>\]|`]*)?")
+# What a text from outside would bring along: a `command`, and an address with http or without. The name of a file is no address.
+_FILE = r"(?:pdf|docx?|xlsx?|csv|txt|tex|md|html?|json|ya?ml|toml|py|js|ts|css|sql|log|png|jpe?g|svg)\b(?!/)"
+_FOREIGN = re.compile(rf"`[^`\n]+`|https?://[^\s)>\]|`]+|(?<![\w./-])(?:[\w-]+\.)+(?!{_FILE})[a-z]{{2,}}\b(?:/[^\s)>\]|`]*)?", re.I)
 # The shapes of well-known secrets. A note that holds one is refused. In the last two rows <WORD>, $WORD and the like stand for one.
 _SECRETS = re.compile(
     r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|\bsk-[A-Za-z0-9_\-]{20,}|\bgh[pousr]_[A-Za-z0-9]{20,}"
@@ -244,6 +245,12 @@ def parse(text: str) -> tuple[dict, str]:
         elif not line.startswith("#"):
             return {}, text
     return fields, text[end + 5:] if fields else text
+
+
+def without_marks(text: str) -> str:
+    """What a note says, its header without the quote marks YAML needs."""
+    fields, body = parse(text)
+    return "\n".join([*fields.values(), body])
 
 
 def head_of(text: str) -> list[str]:
@@ -562,14 +569,15 @@ class Vault:
         """Does the file hold text that git does not have and that these tools have not written?"""
         return self._tracked() and rel not in self._late() and bool(self._git("status", "--porcelain", "--", rel).stdout)
 
-    def _touch(self, rel: str) -> None:
+    def _touch(self, rel: str, changes: bool = True) -> None:
         """Before a file changes: what somebody had not committed in it gets a commit of its own, since inside an agent's nobody would
-        take it for the person's words; and the file is noted for the next commit, because a session can be killed in between."""
+        take it for the person's words; and the file is noted for the next commit, because a session can be killed in between
+        (changes=False: not yet, the change can still be refused, and the person's next words there would count as the tool's)."""
         if self._unsaved(rel):
             self._git("add", "--", rel)
             if self._git("commit", "--quiet", f"--author={UNSAVED} <{self.address().replace('+agent', '+unsaved', 1)}>", "-m", f"Unsaved text in {rel}", "--", rel).returncode:
                 raise VaultError(f"Nothing was saved: {rel} holds text that somebody has not committed, and git is busy. Try again.")
-        if self._tracked():
+        if changes and self._tracked():
             with (self._need() / ".git" / LATE).open("a") as file:
                 file.write(rel + "\n")
 
@@ -580,9 +588,9 @@ class Vault:
             data = text.encode()
         except UnicodeEncodeError:
             raise VaultError("Nothing was saved: the text holds half a character (a cut-off emoji?). Send it again without.") from None
-        held = "\n".join(note.read_text(errors="replace") for note in self.notes()) if by_job() else ""
-        for foreign in _FOREIGN.findall(text) if by_job() else ():
-            if foreign.rstrip(".,:;") not in held:
+        held = "\n".join(without_marks(note.read_text(errors="replace")) for note in self.notes()).lower() if by_job() else ""
+        for foreign in _FOREIGN.findall(without_marks(text)) if by_job() else ():
+            if foreign.rstrip(".,:;!?\"'*_").lower() not in held:
                 raise VaultError(f"Nothing was saved: no note has {foreign}, and the nightly care adds nothing new. Say it without, or name it at the end.")
         path.parent.mkdir(parents=True, exist_ok=True)
         self._touch(self._rel(path))
@@ -680,8 +688,11 @@ class Vault:
             body = self._added(body, new.strip("\n"), under, rel, words)
             if "\n".join(self._shown(body)).count(new.strip("\n")) == "\n".join(self._shown(was)).count(new.strip("\n")):      # nobody would be shown it there
                 raise VaultError(no_place)
-        if by_job() and any(row.lstrip().startswith(">") for row in set(was.split("\n")) - set(body.split("\n"))):
-            raise VaultError("Nothing was saved: a quote stays as it is. If it is out of date, name it at the end.")
+        quotes = lambda rows: [row for row in rows if row.lstrip().startswith(">")]  # noqa: E731
+        code = lambda rows: [row for row, block in zip(rows, blocks_of(rows)) if block]  # noqa: E731
+        for what, rows_of in (("quote", quotes), ("block of code", code)) if by_job() else ():
+            if rows_of(was.split("\n")) != rows_of(body.split("\n")):
+                raise VaultError(f"Nothing was saved: a {what} stays as it is, and none is added. If it is out of date, name it at the end.")
         if not body.strip():
             raise VaultError("Nothing would be left of the note. Use vault_archive for a note that is no longer true.")
         if add_ask or ask:
@@ -756,6 +767,8 @@ class Vault:
             if self._names(new, words) or not parse(old)[0].get("summary"):
                 raise VaultError(f"{new} exists and has no header; give it one first (vault_edit).")
             text, summary = old.rstrip("\n") + f"\n\n{moved}\n", parse(old)[0]["summary"]
+            if "\n".join(self._shown(text)).count(moved) == "\n".join(self._shown(old)).count(moved):
+                raise VaultError(f"The end of {new} belongs to a topic that is closed in this vault: nobody would be shown the text there. Move it to another note.")
         else:
             if not summary:
                 raise VaultError("A new note needs a summary: one sentence that says what it answers.")
@@ -769,9 +782,11 @@ class Vault:
         while tail and not tail[0].strip():
             tail.pop(0)
         if not any(row.startswith(f"More in [[{new[:-3]}]]") for row in head + tail):
-            head += [""] * bool(head) + [f"More in [[{new[:-3]}]]{link}"]
+            line = f"More in [[{new[:-3]}]]{link}"          # above a section on a closed topic, never in it: nobody would be shown it there
+            at = next(i for i in range(len(head), -1, -1) if self._shown("\n".join(head[:i] + ["", line]))[-1] == line)
+            head[at:at] = [""] * bool(at and head[at - 1].strip()) + [line] + [""] * (at < len(head))
         after = before[:len(before) - len(body)] + "\n".join(head + [""] * bool(tail) + tail).rstrip("\n") + "\n"
-        self._touch(rel)
+        self._touch(rel, changes=False)
         self._save(target, text)                      # first there, then away here: a run that breaks off leaves it twice, never lost
         self._save(path, after)
         known = self._seen.get(rel) == mark(before)

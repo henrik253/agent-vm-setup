@@ -94,6 +94,26 @@ class ChangesTests(unittest.TestCase):
             self.assertEqual("1 file(s) on a closed topic" in shown, says == "closed", "he hears that something changed there, not what")
         self.assertIn("-The wall.\n+The wall is dry.", shown)
 
+    def test_a_note_the_person_renames_shows_no_section_on_a_closed_topic(self):
+        output(changes.main)
+        note, was = "# A\n\nThe door.\n\n## The secretword plan\n\nSell it for 500.\n\n## Rest\n\n" + "".join(f"Wall {n}.\n" for n in range(12)), ""
+        for says, name, text in (("starts", "plan.md", note), ("renames", 'the "big" plan.md', note), ("renames and corrects", "boat.md", note.replace("Wall 3.", "Wall three.")),
+                                 ("closes", "secretword.md", note), ("opens", "open.md", note)):
+            if was:
+                self.git(self.phone, "mv", was, name)
+            (self.phone / name).write_text(text)
+            self.git(self.phone, "add", "-A")
+            self.git(self.phone, "commit", "-qm", says, mail="person@example.com"), self.git(self.phone, "push", "-q")
+            was, shown = name, output(changes.main)[1]
+            self.assertIn(f": {says}  (", shown)
+            for hidden in ("Sell it", "500", "secretword"):
+                self.assertNotIn(hidden, shown, says)
+            self.assertEqual("1 file(s) on a closed topic" in shown, says in ("closes", "opens"), says)
+            self.assertEqual("Wall 9" in shown, says == "starts", says)
+            if says == "renames and corrects":
+                self.assertIn('renamed: the "big" plan.md -> boat.md\n', shown)
+                self.assertIn("-Wall 3.\n+Wall three.", shown)
+
     def test_a_note_in_another_encoding_hides_no_later_change(self):
         output(changes.main)
         for text in (b"The caf\xe9 opens.\n", b"The caf\xe9 opens.\nSTOP.\n"):
@@ -320,7 +340,9 @@ class SaidTests(unittest.TestCase):
         nothing = said.re.compile(r"(?!)")
         for text in ("someone@example.com hunter2x", "login: someone@example.com / hunter2x", "someone@example.com\n\nhunter2x", "Hunter2x", "the password is hunter2", "Passwort: hunter2", "pw hunter2", "PIN 4711", "password\nhunter2", "das Kennwort lautet hunter2", "api key = hunter2", "wifi passphrase:\n\nhunter2"):
             self.assertNotRegex(said.without_secrets(text, nothing), "(?i)hunter2|4711", text)
-        for text in ("someone@example.com please", "write to someone@example.com before 10:30", "someone@example.com\nis his address since 2025", "0a1b2c3d4e5f", "I forgot my password again", "The page asks for a password.", "Use fewer tokens please", "we need a pin board"):
+        for text in ("Password: Winter2026\nNow merge it, please.", "reset password?\n\nNow merge it, please.", "PIN 4711\nNow merge it, please."):
+            self.assertEqual(said.without_secrets(text, nothing).split("\n")[::len(text.split("\n")) - 1], ["(a line about a secret, left out)", "Now merge it, please."])
+        for text in ("Pin 3 notes at the top", "someone@example.com please", "write to someone@example.com before 10:30", "someone@example.com\nis his address since 2025", "0a1b2c3d4e5f", "I forgot my password again", "The page asks for a password.", "Use fewer tokens please", "we need a pin board"):
             self.assertEqual(said.without_secrets(text, nothing), text)
 
     def test_a_long_line_of_signs_does_not_hold_up_the_record(self):

@@ -298,6 +298,20 @@ class NightTests(Temporary):
         self.assertIn("Plank 39", (self.root / "projects/boat.md").read_text())
         self.assertIn("The agent did not finish (no answer); its list comes again; TAKEN BACK: 1 notes", self.told())
 
+    def test_what_a_session_wrote_after_a_night_that_was_broken_off_stays(self):
+        lock, words = self.root / ".git/index.lock", " ".join(f"word{n}" for n in range(300))
+        self.night()
+        self.agent("vault_edit", path="projects/boat.md", old="is not merged yet", new="is merged")
+        self.state(left=1)                                                     # and last.md, where that stood, is gone
+        lock.touch()
+        self.agent("vault_edit", name="somebody", path="projects/boat.md", new=words)      # by day
+        lock.unlink()
+        self.news(*[0] * 10)
+        self.night()
+        self.assertIn("word299", (self.root / "projects/boat.md").read_text())
+        self.assertIn("(2 words out, 0 in); 1 to look at", self.told())
+        self.assertIn("- projects/boat.md: git took a change there only now", self.tidy("--last"))
+
     def test_what_git_could_not_commit_in_the_night_is_checked_too(self):
         lock = self.root / ".git/index.lock"
         for there_still in (False, True):

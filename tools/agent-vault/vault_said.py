@@ -38,7 +38,8 @@ KEPT = Path.home() / ".local/state/agent-vault/said"
 KEPT_LENGTH = 4000                        # characters of one message in the record
 _PASSWORD = r"(?:pass(?:word|wort|code|phrase)|kennwort|pwd?|pin)"
 SECRET = re.compile(rf"\b(?:{_PASSWORD}|secret|api[ _-]?key|token)\b[^\n]{{0,30}}?(?::|=|\b(?:is|ist|lautet)\b)"
-                    rf"|\b{_PASSWORD}\b\W{{1,20}}\S{{0,80}}\d|^\W*(?:\w+\W+)?{_PASSWORD}\W*$", re.I)     # "pw X1y2", and the word alone on its line
+                    rf"|\b(?!pin\b){_PASSWORD}\b\W{{1,20}}\S{{0,80}}\d|\bpin\W{{1,20}}\d{{4}}|^\W*(?:\w+\W+)?{_PASSWORD}\W*$", re.I)      # "pw X1y2", and the word alone on its line
+NEXT_LINE = re.compile(rf"[:=]\s*$|\b{_PASSWORD}(?:\s+(?:is|ist|lautet))?[^\w?]*$", re.I)      # such a line ends before the secret: it comes below
 # Every repetition has an upper limit: a pasted line can be very long.
 _ADDRESS = r"\S{1,80}@[\w-]{1,60}(?:\.[\w-]{1,60}){1,5}"
 _ODD_WORD = r"(?=\S*[\d!$%&?#*+=])\S{6,}"            # no plain word: it has a digit or a sign in it
@@ -127,14 +128,14 @@ def open_lines(text: str, closed: list[str]) -> str:
 
 
 def without_secrets(text: str, known: re.Pattern) -> str:
-    """The text without the lines that seem to give a password or a key, and without the line after one that ends in a colon or
-    has only that word; also without the odd word under a mail address."""
+    """The text without the lines that seem to give a password or a key, and without the line after one that ends before the
+    secret itself; also without the odd word under a mail address."""
     lines, follows, address = [], False, False
     for line in text.split("\n"):
         named = bool(SECRET.search(line) or LOGIN.search(line) or address and ODD_WORD.fullmatch(line))
         address = bool(ADDRESS.fullmatch(line)) or address and not line.strip()
         lines.append("(a line about a secret, left out)" if named or known.search(line) or follows and line.strip() else line)
-        follows = named and (line.rstrip().endswith((":", "=")) or len(line.split()) < 3) or follows and not line.strip()
+        follows = named and bool(NEXT_LINE.search(line)) or follows and not line.strip()
     return "\n".join(lines)
 
 

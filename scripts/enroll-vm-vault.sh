@@ -15,7 +15,7 @@
 #   --rules   only write what the agents are told, for a VM that has its vault
 set -euo pipefail
 
-rules_only=0 fetched=0
+rules_only=0
 if [[ ${1:-} == --rules ]]; then rules_only=1; shift; fi
 vm=${1:-$(hostname)}
 vault="$HOME/vault"
@@ -53,7 +53,7 @@ if [[ ! -d $vault/.git ]]; then
   [[ ! -e $vault || -z $(ls -A "$vault") ]] || die "$vault exists and is not a git repo. Move it away first."
   if [[ -n $(visibility) ]]; then
     gh repo clone "$owner/$repo" "$vault" -- --quiet || die "could not fetch $owner/$repo"
-    fetched=1
+    : >"$vault/.git/memory-not-restored"      # until the step below has done it, in this run or in a later one
     echo "Fetched the vault that was on GitHub."
   else
     git init --quiet -b main "$vault"
@@ -132,7 +132,7 @@ mark_commits "$vault"
 tool="$HOME/.local/bin/agent-vault"
 if [[ -x $tool ]]; then
   "$tool" start --install || echo "Claude Code will not show the memory when a session starts: agent-vault start --install failed." >&2
-  if ((fetched)); then "$tool" tidy --restore || true; fi
+  if [[ -e $vault/.git/memory-not-restored ]] && "$tool" tidy --restore; then rm -f "$vault/.git/memory-not-restored"; fi
 fi
 
 # --------------------------------------------------------------------- agent instructions
